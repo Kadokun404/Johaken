@@ -1,0 +1,164 @@
+import { areJidsSameUser, downloadMediaMessage, isJidGroup } from "baileys";
+import {
+  decodeAction,
+  decodeKind,
+  decodeQuoted,
+  decodeSender,
+  decodeText,
+  isSelfFrame,
+  phoneDigits
+} from "#tsushin/kaidoku.js";
+import { sendSurface } from "#hyomen/todoke.js";
+import { SheetBuilder } from "#hyomen/fuda.js";
+
+function matchesAdmin(roomMeta, candidates = []) {
+  const members = roomMeta?.participants || [];
+  if (!members.length || !candidates.length) return false;
+  for (const m of members) {
+    if (m.admin !== "admin" && m.admin !== "superadmin") continue;
+    for (const c of candidates) {
+      if (
+        (m.id && areJidsSameUser(m.id, c)) ||
+        (m.lid && areJidsSameUser(m.lid, c)) ||
+        (m.phoneNumber && areJidsSameUser(m.phoneNumber, c))
+      ) {
+        return true;
+      }
+      const md = phoneDigits(m.id || m.phoneNumber);
+      const cd = phoneDigits(c);
+      if (md && cd && md === cd) return true;
+    }
+  }
+  return false;
+}
+
+export function createFrame({ rawMessage, sock, runtime, roomMeta = null }) {
+  const key = rawMessage?.key || {};
+  const jid = String(key.remoteJid || "");
+  const isGroup = isJidGroup(jid);
+  const message = rawMessage?.message || null;
+  const kind = decodeKind(message);
+  const text = decodeText(message, kind);
+  const action = decodeAction(message);
+  const sender = decodeSender(rawMessage, sock, runtime?.stores?.people);
+  const quoted = decodeQuoted(rawMessage, sock, runtime?.stores?.caches, runtime?.stores?.people);
+
+  const owners = runtime?.config?.ownerNumbers || new Set();
+  const mappedDigits = sender.lid ? runtime?.stores?.people?.digitsOf?.(sender.lid) : "";
+  const isOwner = Boolean(
+    key.fromMe ||
+      (sender.digits && owners.has(sender.digits)) ||
+      (mappedDigits && owners.has(mappedDigits))
+  );
+
+  const senderIds = [sender.pn, sender.lid, key.participant, key.participantAlt].filter(Boolean);
+  const botIds = [sock?.user?.id, sock?.user?.lid].filter(Boolean);
+  const isAdmin = isGroup ? matchesAdmin(roomMeta, senderIds) : false;
+  const isBotAdmin = isGroup ? matchesAdmin(roomMeta, botIds) : false;
+
+  if (runtime?.stores?.threads && jid) {
+    runtime.stores.threads.upsert({
+      jid,
+      name: isGroup ? roomMeta?.subject || null : sender.name,
+      isGroup
+    });
+  }
+
+  const frame = {
+    rawMessage,
+    key,
+    jid,
+    isGroup,
+    fromMe: Boolean(key.fromMe),
+    isSelfFrame: isSelfFrame(rawMessage),
+    kind,
+    text,
+    action,
+    quoted,
+    roomMeta,
+    sender: sender.lid || sender.pn || jid,
+    senderLid: sender.lid,
+    senderPn: sender.pn,
+    digits: sender.digits,
+    pushName: sender.name,
+    isOwner,
+    isAdmin,
+    isBotAdmin,
+    prefix: "",
+    alias: "",
+    args: [],
+    argText: "",
+    cmd: null,
+    sock,
+    runtime,
+
+    reply(footer, opts = {}) {
+      return sendSurface(frame, { ...opts, footer });
+    },
+
+    plain(textValue, opts = {}) {
+      const payload = typeof textValue === "string" ? { text: textValue } : textValue;
+      const sendOpts = opts.quoted === false ? {} : { quoted: rawMessage, ...opts };
+      return sock.sendMessage(jid, payload, sendOpts);
+    },
+
+    ok(messageText, opts = {}) {
+      return sendSurface(frame, { ...opts, head: "Done", footer: messageText });
+    },
+
+    err(messageText, opts = {}) {
+      return sendSurface(frame, { ...opts, head: "Error", footer: messageText });
+    },
+
+    note(messageText, opts = {}) {
+      return sendSurface(frame, { ...opts, head: "Notice", footer: messageText });
+    },
+
+    react(emoji) {
+      return sock.sendMessage(jid, { react: { text: String(emoji || ""), key } });
+    },
+
+    edit(targetKey, nextText) {
+      return sock.sendMessage(jid, { text: String(nextText || ""), edit: targetKey });
+    },
+
+    drop(targetKey = key) {
+      return sock.sendMessage(jid, { delete: targetKey });
+    },
+
+    sendImage(image, caption = "", opts = {}) {
+      return sock.sendMessage(jid, { image, caption, ...opts }, { quoted: rawMessage });
+    },
+
+    sendVideo(video, caption = "", opts = {}) {
+      return sock.sendMessage(jid, { video, caption, ...opts }, { quoted: rawMessage });
+    },
+
+    sendAudio(audio, opts = {}) {
+      return sock.sendMessage(
+        jid,
+        { audio, mimetype: opts.mimetype || "audio/mpeg", ptt: false, ...opts },
+        { quoted: rawMessage }
+      );
+    },
+
+    sendSticker(sticker, opts = {}) {
+      return sock.sendMessage(jid, { sticker, ...opts }, { quoted: rawMessage });
+    },
+
+    sendDoc(document, { fileName = "file", mimetype = "application/octet-stream", caption = "" } = {}) {
+      return sock.sendMessage(jid, { document, fileName, mimetype, caption }, { quoted: rawMessage });
+    },
+
+    sheet() {
+      return new SheetBuilder(sock, jid, rawMessage);
+    },
+
+    download(target = rawMessage) {
+      const node = target?.raw || target;
+      return downloadMediaMessage(node, "buffer", {}, { reuploadRequest: sock?.updateMediaMessage });
+    }
+  };
+
+  return frame;
+}

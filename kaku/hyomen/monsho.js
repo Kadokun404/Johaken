@@ -1,0 +1,98 @@
+import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import sharp from "sharp";
+import { prepareWAMessageMedia } from "baileys";
+
+const HEADER_CACHE_TTL_MS = 15 * 60 * 1000;
+const socketThumbCache = new WeakMap();
+
+async function readIfNonEmpty(filePath) {
+  if (!filePath) return null;
+  try {
+    const stat = await fs.stat(filePath);
+    if (!stat.isFile() || stat.size <= 0) return null;
+    const buffer = await fs.readFile(filePath);
+    if (!buffer.length) return null;
+    return buffer;
+  } catch {
+    return null;
+  }
+}
+
+export function hashBuffer(buffer) {
+  return crypto.createHash("sha256").update(buffer).digest("hex");
+}
+
+export async function resolveMenuThumb(dirs) {
+  const custom = await readIfNonEmpty(dirs?.customThumbFile);
+  if (custom) {
+    return { buffer: custom, hash: hashBuffer(custom), source: "custom" };
+  }
+  const fallback = await readIfNonEmpty(dirs?.defaultThumbFile);
+  if (fallback) {
+    return { buffer: fallback, hash: hashBuffer(fallback), source: "default" };
+  }
+  return null;
+}
+
+export async function prepareHeaderImage(sock, thumb) {
+  if (typeof sock?.waUploadToServer !== "function" || !thumb?.buffer) return null;
+  const key = thumb.hash || hashBuffer(thumb.buffer);
+
+  let perSock = socketThumbCache.get(sock);
+  if (!perSock) {
+    perSock = new Map();
+    socketThumbCache.set(sock, perSock);
+  }
+
+  const cached = perSock.get(key);
+  if (cached && Date.now() - cached.at < HEADER_CACHE_TTL_MS && cached.imageMessage) {
+    return cached.imageMessage;
+  }
+
+  const media = await prepareWAMessageMedia(
+    { image: thumb.buffer },
+    { upload: sock.waUploadToServer }
+  );
+  const imageMessage = media?.imageMessage || null;
+  if (imageMessage) {
+    perSock.set(key, { imageMessage, at: Date.now() });
+  }
+  return imageMessage;
+}
+
+export function prepareCardThumb(thumb) {
+  if (!thumb?.buffer) return null;
+  return sharp(thumb.buffer)
+    .resize(360, 202, { fit: "cover" })
+    .jpeg({ quality: 72, progressive: false })
+    .toBuffer();
+}
+
+export async function saveCustomThumb(dirs, rawBuffer) {
+  if (!Buffer.isBuffer(rawBuffer) || !rawBuffer.length) {
+    throw new Error("Image buffer is empty.");
+  }
+  await fs.mkdir(dirs.data, { recursive: true });
+  const optimized = await sharp(rawBuffer)
+    .resize(1280, 720, { fit: "cover" })
+    .jpeg({ quality: 82, progressive: false })
+    .toBuffer();
+  await fs.writeFile(dirs.customThumbFile, optimized);
+  return optimized;
+}
+
+export async function clearCustomThumb(dirs) {
+  await fs.rm(dirs.customThumbFile, { force: true });
+}
+
+export async function hasCustomThumb(dirs) {
+  if (!dirs?.customThumbFile) return false;
+  try {
+    const stat = await fs.stat(dirs.customThumbFile);
+    return stat.isFile() && stat.size > 0;
+  } catch {
+    return false;
+  }
+}

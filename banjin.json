@@ -1,0 +1,19 @@
+{
+  "apps": [
+    {
+      "name": "yuzuken",
+      "script": "hajime.js",
+      "node_args": "--expose-gc --max-old-space-size=512",
+      "exec_mode": "fork",
+      "autorestart": true,
+      "restart_delay": 3000,
+      "max_memory_restart": "650M",
+      "kill_timeout": 5000,
+      "env": {
+        "NODE_ENV": "production",
+        "MALLOC_ARENA_MAX": "2",
+        "VIPS_CONCURRENCY": "1"
+      }
+    }
+  ]
+}

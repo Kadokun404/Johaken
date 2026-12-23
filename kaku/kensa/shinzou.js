@@ -1,0 +1,409 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import sharp from "sharp";
+import { createDirs } from "#settei/michi.js";
+import { YuzukenRuntime } from "#kaku/shinzou.js";
+import { decodeAction, decodeSender, decodeText } from "#tsushin/kaidoku.js";
+import { toPng, toSticker } from "#hashi/harigami.js";
+import { renderManual } from "#hyomen/annai.js";
+import { tone } from "#hyomen/hibiki.js";
+
+const rootDir = path.resolve(import.meta.dirname, "..", "..");
+
+function mockSock() {
+  const sent = [];
+  const roomActions = [];
+  return {
+    sent,
+    roomActions,
+    user: { id: "15550001234@s.whatsapp.net", lid: "100001@lid", name: "Yuzuken" },
+    async sendMessage(jid, content, opts) {
+      sent.push({ kind: "send", jid, content, opts });
+      return { key: { id: `S-${sent.length}`, remoteJid: jid, fromMe: true } };
+    },
+    async relayMessage(jid, message, opts) {
+      sent.push({ kind: "relay", jid, message, opts });
+      return { key: { id: `R-${sent.length}`, remoteJid: jid, fromMe: true } };
+    },
+    async waUploadToServer() {
+      return { mediaUrl: "https://mmg.whatsapp.net/mock", directPath: "/mock/thumb.jpg" };
+    },
+    async groupParticipantsUpdate(jid, participants, action) {
+      roomActions.push({ jid, participants, action });
+      return participants.map((p) => ({ jid: p, status: "200" }));
+    },
+    async groupMetadata(jid) {
+      return {
+        id: jid,
+        subject: "yuzuken room",
+        participants: [
+          { id: "15550001234@s.whatsapp.net", admin: "admin" },
+          { id: "6280000000001@s.whatsapp.net", admin: "superadmin" },
+          { id: "6285555555555@s.whatsapp.net", admin: null },
+          { id: "192703086256253@lid", phoneNumber: "62883758573@s.whatsapp.net", admin: null }
+        ]
+      };
+    }
+  };
+}
+
+function lastFooter(sock) {
+  const item = sock.sent[sock.sent.length - 1];
+  if (!item) return "";
+  if (item.kind === "relay") {
+    return (
+      item.message?.interactiveMessage?.footer?.text ||
+      item.message?.extendedTextMessage?.text ||
+      ""
+    );
+  }
+  return item.content?.text || "";
+}
+
+test("decoders parse text, actions, and lid/pn pairs", () => {
+  assert.equal(decodeText({ conversation: ".menu" }), ".menu");
+  const act = decodeAction({
+    interactiveResponseMessage: {
+      body: { text: "media" },
+      nativeFlowResponseMessage: { paramsJson: JSON.stringify({ id: ".menu media" }) }
+    }
+  });
+  assert.equal(act.id, ".menu media");
+
+  const sender = decodeSender(
+    { key: { remoteJid: "1@g.us", participant: "9@lid", participantAlt: "6280000000001@s.whatsapp.net" } },
+    null,
+    null
+  );
+  assert.equal(sender.digits, "6280000000001");
+});
+
+test("webp adapter roundtrips png -> 512x512 webp -> png", async () => {
+  const src = await sharp({
+    create: { width: 80, height: 60, channels: 4, background: { r: 20, g: 20, b: 20, alpha: 1 } }
+  })
+    .png()
+    .toBuffer();
+
+  const sticker = await toSticker(src, { pack: "Yuzuken", author: "Johaken" });
+  const smeta = await sharp(sticker).metadata();
+  assert.equal(smeta.format, "webp");
+  assert.equal(smeta.width, 512);
+  assert.equal(smeta.height, 512);
+
+  const out = await toPng(sticker);
+  assert.equal((await sharp(out).metadata()).format, "png");
+});
+
+test("tone & manual output minimalist english", () => {
+  assert.equal(tone.bytes(2048), "2.0 KB");
+  assert.equal(tone.uptime(3665), "1h 1m 5s");
+  assert.equal(tone.title("join approved"), "Join Approved");
+  const m = renderManual(
+    {
+      id: "base.menu",
+      label: "Menu",
+      group: "base",
+      aliases: ["menu", "help"],
+      note: "Show command groups",
+      usage: "{p}menu",
+      examples: ["{p}menu all"],
+      policy: { cooldownMs: 1500 }
+    },
+    "."
+  );
+  assert.equal(m.head, "Menu");
+  assert.match(m.footer, /\.menu all/);
+});
+
+test("end-to-end footer-first runtime pipeline and Johaken owner rules", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yuzuken-e2e-"));
+  const base = createDirs(rootDir);
+  const runtime = new YuzukenRuntime({
+    rootDir,
+    dirsOverride: {
+      ...base,
+      data: tmp,
+      auth: path.join(tmp, "ninsho"),
+      db: path.join(tmp, "tana"),
+      cache: path.join(tmp, "ichiji"),
+      trash: path.join(tmp, "gomi"),
+      pairingFile: path.join(tmp, "tsunagi.txt"),
+      botModeFile: path.join(tmp, "jotai.json"),
+      lockFile: path.join(tmp, "fuin.json"),
+      customThumbFile: path.join(tmp, "monsho.jpg")
+    },
+    env: {
+      ...process.env,
+      YUZUKEN_DRY_RUN: "1",
+      DISPLAY_MODE: "footer",
+      BOT_PHONE: "15550001234",
+      OWNER_NAME: "Johaken",
+      OWNER_NUMBERS: "6280000000001,6280000000002",
+      LOG_LEVEL: "error"
+    }
+  });
+
+  await runtime.init();
+  const allCmds = runtime.loader.list();
+  assert.ok(allCmds.length >= 20, `expected at least 20 commands, got ${allCmds.length}`);
+  for (const c of allCmds) {
+    assert.equal(typeof c.menu, "boolean", `${c.id} missing boolean menu`);
+    assert.ok(c.meta?.name && c.meta?.desc && c.meta?.category && c.meta?.cmd?.length, `${c.id} invalid meta`);
+  }
+  assert.ok(allCmds.filter((c) => c.menu === true).length >= 13);
+  assert.ok(allCmds.filter((c) => c.menu === false).length >= 7);
+
+  const sock = mockSock();
+  const send = (text, { jid = "6280000000001@s.whatsapp.net", participant = undefined } = {}) =>
+    runtime.ingest(
+      {
+        key: { id: `M-${Date.now()}-${Math.random()}`, remoteJid: jid, participant, fromMe: false },
+        pushName: "Johaken",
+        message: { conversation: text }
+      },
+      sock
+    );
+
+  try {
+    // Footer-first menu check (banner thumbnail + root/hidden excluded)
+    await send(".menu");
+    const menuRelay = sock.sent[sock.sent.length - 1];
+    assert.equal(menuRelay.kind, "relay");
+    assert.ok(menuRelay.message.messageContextInfo?.messageSecret instanceof Buffer);
+    assert.equal(menuRelay.message.interactiveMessage?.nativeFlowMessage?.messageVersion, 1);
+    assert.equal(menuRelay.message.interactiveMessage?.header?.hasMediaAttachment, true);
+    assert.ok(menuRelay.message.interactiveMessage?.header?.imageMessage);
+    const menuFooter = menuRelay.message.interactiveMessage?.footer?.text || "";
+    const publicCount = allCmds.filter((c) => c.menu === true).length;
+    assert.ok(menuFooter.includes(`${publicCount} commands`));
+    assert.doesNotMatch(menuFooter, /\b(Root|eval|prefix|style|self)\b|\$|!!/);
+    assert.equal(menuRelay.message.interactiveMessage?.body?.text, "Yuzuken");
+    assert.ok(
+      menuRelay.message.interactiveMessage?.nativeFlowMessage?.buttons?.some((b) => b.name === "single_select")
+    );
+
+    await send(".menu all");
+    const menuAllFooter = lastFooter(sock);
+    assert.doesNotMatch(menuAllFooter, /\b(Root|eval|cmd|prefix|style|self|restart)\b|\$|!!/);
+
+    // Toggle menu thumbnail off and back on
+    await send("style thumb off");
+    await send(".menu");
+    const noThumbRelay = sock.sent[sock.sent.length - 1];
+    assert.equal(noThumbRelay.message.interactiveMessage?.header?.imageMessage, undefined);
+    await send("style thumb on");
+    await send(".menu");
+    const restoredThumbRelay = sock.sent[sock.sent.length - 1];
+    assert.equal(restoredThumbRelay.message.interactiveMessage?.header?.hasMediaAttachment, true);
+    assert.ok(restoredThumbRelay.message.interactiveMessage?.header?.imageMessage);
+
+    // Ephemeral-wrapped owner DM check
+    await runtime.ingest(
+      {
+        key: { id: `EPH-${Date.now()}`, remoteJid: "6280000000001@s.whatsapp.net", fromMe: false },
+        pushName: "Johaken",
+        message: { ephemeralMessage: { message: { extendedTextMessage: { text: ".ping" } } } }
+      },
+      sock
+    );
+    assert.match(lastFooter(sock), /Latency/);
+
+    await send(".menu base");
+    assert.match(lastFooter(sock), /ping/);
+
+    await send(".menu -h");
+    assert.match(lastFooter(sock), /Browse command groups/);
+
+    await send(".menu -t");
+    assert.equal(sock.sent[sock.sent.length - 1].kind, "send");
+
+    await send(".ping");
+    assert.match(lastFooter(sock), /Latency/);
+
+    await send(".info");
+    assert.match(lastFooter(sock), /Owner/);
+
+    // Owner shell exec ($), sync eval (!), and async eval (!!)
+    await send("$ echo yuzuken-sh-ok");
+    assert.match(lastFooter(sock), /yuzuken-sh-ok/);
+    await send("! 2 + 3");
+    assert.match(lastFooter(sock), /5/);
+    await send("! m.digits");
+    assert.match(lastFooter(sock), /6280000000001/);
+    await send("! await Promise.resolve(1)");
+    assert.match(lastFooter(sock), /SyntaxError/);
+    await send("!! await Promise.resolve(42)");
+    assert.match(lastFooter(sock), /42/);
+    await send("!! const n = await Promise.resolve(6); return n * 7");
+    assert.match(lastFooter(sock), /42/);
+
+    // Owner bypassPrefix commands
+    await send("prefix status");
+    assert.match(lastFooter(sock), /Owner/);
+    assert.match(lastFooter(sock), /Users/);
+
+    // Owner can bypass prefix completely (no-prefix) and use multi-prefix symbols
+    await send("ping");
+    assert.match(lastFooter(sock), /Latency/);
+    await send("info");
+    assert.match(lastFooter(sock), /Owner/);
+    await send("menu base");
+    assert.match(lastFooter(sock), /ping/);
+    await send("!ping");
+    assert.match(lastFooter(sock), /Latency/);
+    await send("/info");
+    assert.match(lastFooter(sock), /Owner/);
+    await send("#menu base");
+    assert.match(lastFooter(sock), /ping/);
+    await send("?status");
+    assert.match(lastFooter(sock), /Latency/);
+
+    // Second owner (6280000000002) can DM privately and bypass prefix
+    const beforeOwner2 = sock.sent.length;
+    await send("ping", { jid: "6280000000002@s.whatsapp.net" });
+    assert.ok(sock.sent.length > beforeOwner2, "second owner DM must be allowed");
+    assert.match(lastFooter(sock), /Latency/);
+    await send("info", { jid: "6280000000002@s.whatsapp.net" });
+    assert.match(lastFooter(sock), /Owner/);
+
+    // Non-owner private DMs must be silently ignored
+    const beforeDm = sock.sent.length;
+    await send(".menu", { jid: "6285555555555@s.whatsapp.net" });
+    await send(".info", { jid: "6285555555555@s.whatsapp.net" });
+    await send("prefix status", { jid: "6285555555555@s.whatsapp.net" });
+    assert.equal(sock.sent.length, beforeDm, "non-owner private chats must be silently ignored");
+
+    await send("cmd list");
+    assert.match(lastFooter(sock), /menu\s+\(kihon\/mokuroku\.js\)/);
+
+    await send(".style mode plain");
+    await send(".style show");
+    assert.equal(sock.sent[sock.sent.length - 1].kind, "send");
+    assert.match(lastFooter(sock), /Plain/);
+    await send(".style mode footer");
+
+    // Room commands
+    const room = "120363000000000001@g.us";
+    await send(".greet on", { jid: room, participant: "6280000000001@s.whatsapp.net" });
+    assert.match(lastFooter(sock), /enabled/);
+
+    await send(".nolink on", { jid: room, participant: "6280000000001@s.whatsapp.net" });
+    assert.match(lastFooter(sock), /enabled \(Delete\)/);
+
+    // English feature guide (.menu guide, .guide, .menu guide room) excludes hidden/root commands
+    await send(".menu guide");
+    const guideText = lastFooter(sock);
+    assert.ok(guideText.includes(`Complete feature guide (${publicCount} commands)`));
+    assert.match(guideText, /Usage:/);
+    assert.match(guideText, /3-strike auto-kick/);
+    assert.doesNotMatch(guideText.replaceAll(".<cmd>", ""), /\b(Root|eval|cmd|prefix|style|self|restart)\b|\$|!!/);
+
+    await send(".guide");
+    assert.ok(lastFooter(sock).includes(`Complete feature guide (${publicCount} commands)`));
+
+    await send(".menu guide room");
+    const roomGuide = lastFooter(sock);
+    assert.match(roomGuide, /antilink/);
+    assert.doesNotMatch(roomGuide, /media\.yt|lofi beats/);
+
+    // NoLink default delete + real LID @mention (must use extendedTextMessage, not @62... mismatch)
+    const sendLidLink = (id) =>
+      runtime.ingest(
+        {
+          key: {
+            id,
+            remoteJid: room,
+            participant: "192703086256253@lid",
+            participantAlt: "62883758573@s.whatsapp.net",
+            fromMe: false
+          },
+          pushName: "hana",
+          message: { conversation: "https://chat.whatsapp.com/KEmZx7YxUbw7IVNYmelfwj" }
+        },
+        sock
+      );
+
+    await sendLidLink("LINK-DEL-1");
+    const delCall = sock.sent[sock.sent.length - 2];
+    const warnCall = sock.sent[sock.sent.length - 1];
+    assert.equal(delCall.kind, "send");
+    assert.equal(delCall.content?.delete?.id, "LINK-DEL-1");
+    assert.equal(warnCall.kind, "send");
+    assert.deepEqual(warnCall.content?.mentions, ["192703086256253@lid"]);
+    assert.match(warnCall.content?.text, /@192703086256253/);
+    assert.doesNotMatch(warnCall.content?.text, /@62883758573/);
+    assert.match(warnCall.content?.text, /removed/);
+
+    // NoLink strike mode (3x auto-kick) via shorthand '3x'
+    await send(".nolink action 3x", { jid: room, participant: "6280000000001@s.whatsapp.net" });
+    assert.match(lastFooter(sock), /Strike \(delete \+ auto-kick at 3x\)/);
+
+    await sendLidLink("LINK-STRIKE-1");
+    assert.match(sock.sent[sock.sent.length - 1].content?.text, /warning 1\/3/);
+    assert.equal(sock.roomActions.length, 0);
+
+    await sendLidLink("LINK-STRIKE-2");
+    assert.match(sock.sent[sock.sent.length - 1].content?.text, /warning 2\/3/);
+    assert.equal(sock.roomActions.length, 0);
+
+    await sendLidLink("LINK-STRIKE-3");
+    assert.equal(sock.roomActions.length, 1);
+    assert.deepEqual(sock.roomActions[0], {
+      jid: room,
+      participants: ["192703086256253@lid"],
+      action: "remove"
+    });
+    assert.match(sock.sent[sock.sent.length - 1].content?.text, /3\/3 link violations/);
+    assert.deepEqual(runtime.stores.rooms.get(room).nolink.strikes, {});
+
+    // Max limit + reset
+    await send(".nolink max 2", { jid: room, participant: "6280000000001@s.whatsapp.net" });
+    assert.match(lastFooter(sock), /2x/);
+    await sendLidLink("LINK-MAX-1");
+    assert.match(sock.sent[sock.sent.length - 1].content?.text, /warning 1\/2/);
+    await send(".nolink reset", { jid: room, participant: "6280000000001@s.whatsapp.net" });
+    assert.match(lastFooter(sock), /Cleared 1 strike/);
+    assert.deepEqual(runtime.stores.rooms.get(room).nolink.strikes, {});
+
+    // Non-owner in group must strictly use default '.' and cannot trigger $, !, !!
+    const beforeNonOwner = sock.sent.length;
+    await send("!info", { jid: room, participant: "6285555555555@s.whatsapp.net" });
+    await send("/info", { jid: room, participant: "6285555555555@s.whatsapp.net" });
+    await send("#menu", { jid: room, participant: "6285555555555@s.whatsapp.net" });
+    await send("info", { jid: room, participant: "6285555555555@s.whatsapp.net" });
+    await send("ping", { jid: room, participant: "6285555555555@s.whatsapp.net" });
+    await send("$ echo hi", { jid: room, participant: "6285555555555@s.whatsapp.net" });
+    await send("! 1 + 1", { jid: room, participant: "6285555555555@s.whatsapp.net" });
+    await send("!! 1 + 1", { jid: room, participant: "6285555555555@s.whatsapp.net" });
+    assert.equal(sock.sent.length, beforeNonOwner, "non-owner non-default prefixes and shortcuts must be ignored");
+    await send(".info", { jid: room, participant: "6285555555555@s.whatsapp.net" });
+    assert.equal(sock.sent.length, beforeNonOwner + 1);
+    assert.match(lastFooter(sock), /Room|yuzuken room/);
+
+    // Access control rejections
+    await send("prefix status", { jid: room, participant: "6285555555555@s.whatsapp.net" });
+    assert.match(lastFooter(sock), /Owner access only/);
+
+    await send(".greet on", { jid: "6280000000001@s.whatsapp.net" });
+    assert.match(lastFooter(sock), /Group chats only/);
+
+    await send(".nolink off", { jid: room, participant: "6285555555555@s.whatsapp.net" });
+    assert.match(lastFooter(sock), /Group admins only/);
+
+    await runtime.loader.setEnabled("base.meta", false);
+    await send(".info", { jid: room, participant: "6285555555555@s.whatsapp.net" });
+    assert.match(lastFooter(sock), /disabled/);
+    await runtime.loader.setEnabled("base.meta", true);
+
+    await send(".ping", { jid: room, participant: "6285555555555@s.whatsapp.net" });
+    await send(".ping", { jid: room, participant: "6285555555555@s.whatsapp.net" });
+    assert.match(lastFooter(sock), /wait \d+s/);
+  } finally {
+    await Promise.all([runtime.stores.people.flush(), runtime.stores.threads.flush()]);
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

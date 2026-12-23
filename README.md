@@ -1,0 +1,97 @@
+# yuzuken
+
+minimalist, footer-first whatsapp engine built on node.js 22+ esm and baileys v7.  
+owner: **Johaken**  
+ultra-minimalist single-dot romaji layout; code, UI copy, manuals, and logs stay in minimalist english.
+
+## layout
+
+```text
+yuzuken/
+├── hajime.js            entrypoint & graceful shutdown
+├── banjin.json          pm2 ecosystem config
+├── kaku/                engine internals (settei, shinzou, kura, hyomen, tsushin, seki, hashi, dogu, kensa)
+├── waza/                20 *.js plugins (kihon, chie, baitai, heya, ne)
+├── kiroku/              runtime state (ninsho, tana, ichiji, gomi, hokan, jotai.json, fuin.json)
+└── archive/             soft-deleted files created by `file del` (recoverable via `file restore`)
+```
+
+## setup
+
+```bash
+npm install
+cp .env.example .env
+# configure BOT_PHONE and OWNER_NUMBERS
+npm start
+```
+
+run under pm2:
+
+```bash
+pm2 start banjin.json
+pm2 save
+```
+
+## display modes
+
+switch at runtime with `.style mode <footer|card|plain>` (owner only):
+
+- `footer` *(default)* — minimal `body.text` label, main output inside `interactiveMessage.footer.text`, optional native flow button (`single_select` on `.menu`).
+- `card` — `extendedTextMessage` link preview card with plain fallback.
+- `plain` — clean plain text message.
+
+## commands (20)
+
+| category | id | aliases | note |
+| :--- | :--- | :--- | :--- |
+| `base` | `base.menu` | `menu`, `help`, `m`, `guide` | browse groups, `guide`, `all`, or `-t` plain |
+| `base` | `base.ping` | `ping`, `status`, `sys`, `mem` | latency, uptime, heap, host ram |
+| `base` | `base.runtime` | `runtime`, `uptime`, `rt` | bot uptime, host uptime, and runtime environment |
+| `base` | `base.memory` | `memory`, `ram` | node.js heap, rss, and host ram usage |
+| `base` | `base.meta` | `info`, `whoami`, `roominfo` | sender or group details |
+| `intel` | `intel.ask` | `ai`, `ask`, `chat` | gemini rest / openai-compatible chat |
+| `media` | `media.yt` | `play`, `yt`, `ytv` | youtube search & audio/video fetch |
+| `media` | `media.track` | `music`, `spotify`, `sp` | deezer, itunes, spotify oembed |
+| `media` | `media.webp` | `sticker`, `s`, `toimg` | png/image ↔ 512×512 webp sticker |
+| `room` | `room.join` | `join` | join via invite link + approval tracker |
+| `room` | `room.greet` | `welcome`, `greet` | join/leave templates |
+| `room` | `room.nolink` | `antilink`, `nolink` | delete default, optional 3-strike auto-kick / kick / warn |
+| `room` | `room.manage` | `room`, `group`, `hidetag`, `tagall`, `kick`, `promote`, `demote` | room moderation |
+| `root` | `root.prefix` | `prefix` | owner multi-prefix + bypass prefix; users require default `.` |
+| `root` | `root.mode` | `self`, `public`, `lock`, `unlock`, `mode` | persistent self/public & lock/unlock (no-prefix) |
+| `root` | `root.backup` | `backup`, `bk`, `zip` | create & send zip backups (`code`, `db`, `full`, `auth`, `list`, `get`, `clean`) |
+| `root` | `root.cmdctl` | `plugin`, `plugins`, `pl`, `cmd`, `cmds`, `mod` | `yuzuken.meta` plugin manager (`-a`, `-d`, `-r`, `-p`, `.js` doc / reply code, `info`, `get`, `list`, `reload`, `restore`) |
+| `root` | `root.file` | `file`, `files`, `fs`, `fm` | root file manager (`ls`, `cat`, `get`, `add`/`-a`, `replace`/`-r`, `mv`/`rename`, `cp`, `mkdir`, `del`/`-d` → `archive/`, `archive`, `restore`, `empty`) |
+| `root` | `root.style` | `style`, `theme` | surface mode, menu thumbnail (`style thumb`), & preview metadata |
+| `root` | `root.sys` | `$`, `!`, `!!`, `eval`, `restart` | owner shell exec, sync/async eval, & reboot (hidden from menu) |
+
+## plugin format
+
+drop a `*.js` file inside `waza/<category>/`, attach a `.js` document with caption `plugin -a`, or reply to plugin code with `plugin -a [name] [-r]`:
+
+```js
+const yuzuken = async (frame) => {
+  return frame.reply("Hello!", { head: "Hi" });
+};
+
+yuzuken.menu = true; // set false to hide from .menu / .menu guide
+yuzuken.meta = {
+  name: "Hello",
+  cmd: ["hello", "hi"],
+  desc: "Say hello",
+  category: "base",
+  usage: "{p}hello"
+};
+
+export default yuzuken;
+```
+
+## scripts
+
+```bash
+npm run check:imports
+npm run smoke
+npm test
+```
+
+> note: full youtube video download requires `yt-dlp` and `ffmpeg`. ai requires `GEMINI_API_KEY` or `AI_API_KEY` in `.env`.

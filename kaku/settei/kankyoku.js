@@ -1,0 +1,59 @@
+import path from "node:path";
+import dotenv from "dotenv";
+
+dotenv.config({ path: path.resolve(import.meta.dirname, "..", "..", ".env"), quiet: true });
+
+function parseDigits(raw) {
+  return String(raw || "")
+    .split(",")
+    .map((part) => part.replace(/\D/g, ""))
+    .filter(Boolean);
+}
+
+const VALID_MODES = new Set(["footer", "card", "plain"]);
+
+export function readConfig(env = process.env) {
+  const botName = env.BOT_NAME?.trim() || "Yuzuken";
+  const tagline = env.BOT_TAGLINE?.trim() || "minimal whatsapp engine";
+  const rawMode = (env.DISPLAY_MODE || "footer").trim().toLowerCase();
+  const displayMode = VALID_MODES.has(rawMode) ? rawMode : "footer";
+  const rawPair = (env.PAIRING_CODE || "").trim().toUpperCase();
+
+  return {
+    botName,
+    tagline,
+    botPhone: (env.BOT_PHONE || "").replace(/\D/g, ""),
+    pairingCode: rawPair.length === 8 ? rawPair : "",
+    ownerName: env.OWNER_NAME?.trim() || "Johaken",
+    ownerNumbers: new Set(parseDigits(env.OWNER_NUMBERS)),
+    defaultPrefix: env.DEFAULT_PREFIX?.trim() || ".",
+    timezone: env.TIMEZONE?.trim() || "Asia/Jakarta",
+    displayMode,
+    dryRun: env.YUZUKEN_DRY_RUN === "1",
+    selfMode: env.SELF_MODE === "1",
+    logLevel: (env.LOG_LEVEL || "info").toLowerCase(),
+    waLogLevel: (env.WA_LOG_LEVEL || "silent").toLowerCase(),
+    link: {
+      title: env.LINK_TITLE?.trim() || botName,
+      description: env.LINK_DESC?.trim() || tagline,
+      url: env.LINK_URL?.trim() || "https://yuzuken.dev"
+    },
+    llm: {
+      geminiKey: env.GEMINI_API_KEY?.trim() || "",
+      geminiModel: env.GEMINI_MODEL?.trim() || "gemini-2.5-flash",
+      openAiUrl: (env.AI_BASE_URL || "https://api.openai.com/v1").trim().replace(/\/+$/, ""),
+      openAiKey: env.AI_API_KEY?.trim() || "",
+      openAiModel: env.AI_MODEL?.trim() || "gpt-4o-mini",
+      systemPrompt:
+        env.AI_SYSTEM_PROMPT?.trim() ||
+        `You are ${botName}, a concise, calm, minimalist English WhatsApp assistant built by Johaken.`
+    },
+    media: {
+      maxVideoBytes: 64 * 1024 * 1024,
+      cacheTtlMs: 7 * 24 * 60 * 60 * 1000,
+      ytCookiesFile: env.YT_COOKIES_FILE?.trim() || ""
+    }
+  };
+}
+
+export const config = readConfig();

@@ -1,0 +1,39 @@
+{
+  "name": "yuzuken",
+  "version": "1.0.0",
+  "description": "Minimalist footer-first WhatsApp engine built on Baileys v7 ESM",
+  "type": "module",
+  "main": "hajime.js",
+  "author": "Johaken",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "imports": {
+    "#settei/*": "./kaku/settei/*",
+    "#kaku/*": "./kaku/shinzou/*",
+    "#kura/*": "./kaku/kura/*",
+    "#hyomen/*": "./kaku/hyomen/*",
+    "#tsushin/*": "./kaku/tsushin/*",
+    "#seki/*": "./kaku/seki/*",
+    "#hashi/*": "./kaku/hashi/*",
+    "#waza/*": "./waza/*"
+  },
+  "scripts": {
+    "start": "node --expose-gc --max-old-space-size=512 hajime.js",
+    "dev": "node --watch hajime.js",
+    "check:imports": "node kaku/dogu/kensho.js",
+    "smoke": "YUZUKEN_DRY_RUN=1 node kaku/dogu/shien.js",
+    "test": "node --test kaku/kensa/*.js"
+  },
+  "dependencies": {
+    "baileys": "^7.3.0",
+    "dotenv": "^18.0.10",
+    "file-type": "^22.4.0",
+    "node-webpmux": "^3.2.1",
+    "pino": "^10.4.0",
+    "qrcode-terminal": "^0.12.0",
+    "sharp": "^0.35.6",
+    "yt-search": "^2.13.1"
+  }
+}
