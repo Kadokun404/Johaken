@@ -4,7 +4,7 @@ import { formatMention, phoneDigits, resolveGroupMentionJid } from "#tsushin/kai
 import { sendSurface } from "#hyomen/todoke.js";
 import { tone } from "#hyomen/hibiki.js";
 
-export const DEFAULT_PENDING_TTL_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_PENDING_TTL_MS = 24 * 60 * 60 * 1000;
 
 export class PendingJoinTracker {
   #store;
@@ -58,8 +58,8 @@ export class PendingJoinTracker {
 
   async track({ groupJid, code, subject, size, chatJid, requesterJid, rawMessage }) {
     if (!groupJid) throw new Error("groupJid is required to track pending join");
+    await this.pruneExpired();
     const now = Date.now();
-    await this.pruneExpired(now);
 
     if (rawMessage) {
       this.#liveMessages.set(groupJid, rawMessage);

@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { tone } from "#hyomen/hibiki.js";
-import { unwrapMessage } from "#tsushin/kaidoku.js";
 
 const MAX_PLUGIN_BYTES = 512 * 1024;
 const JS_MIME_RE = /(?:javascript|ecmascript)/i;
@@ -42,17 +41,6 @@ const ACTION_MAP = new Map([
   ["restore", "restore"],
   ["empty", "empty"]
 ]);
-
-function stripCodeFence(raw) {
-  const s = String(raw || "").trim();
-  const match = s.match(/^```(?:js|javascript|mjs|cjs)?\s*\r?\n([\s\S]*?)\r?\n```$/i);
-  return match ? match[1] : s;
-}
-
-function getDocNode(rawMsg) {
-  const inner = unwrapMessage(rawMsg?.message);
-  return inner?.documentMessage || null;
-}
 
 function isAllowedJsDoc(doc) {
   const name = String(doc?.fileName || "").trim();
@@ -127,43 +115,28 @@ function parsePluginCommand(frame) {
 }
 
 async function extractPluginSource(frame, inlineCode) {
-  const directDoc = frame.kind === "documentMessage" ? getDocNode(frame.rawMessage) : null;
-  if (directDoc) {
-    if (!isAllowedJsDoc(directDoc)) {
-      return { ok: false, error: `Unsupported file '${directDoc.fileName || "unknown"}'. Only .js documents are allowed.` };
+  const picked = frame.pickMedia("documentMessage");
+  if (picked) {
+    const doc = picked.node;
+    if (!isAllowedJsDoc(doc)) {
+      return { ok: false, error: `Unsupported file '${doc?.fileName || "unknown"}'. Only .js documents are allowed.` };
     }
-    const buf = await frame.download(frame.rawMessage);
+    const buf = await frame.download(picked.target);
     if (buf.length > MAX_PLUGIN_BYTES) {
       return { ok: false, error: `Plugin exceeds ${Math.round(MAX_PLUGIN_BYTES / 1024)} KB limit.` };
     }
+    const fileName = String(doc?.fileName || "").trim();
     return {
       ok: true,
       code: buf.toString("utf8"),
-      docFileName: String(directDoc.fileName || "").trim(),
-      origin: `Document (${directDoc.fileName || "upload.js"})`
-    };
-  }
-
-  const quotedDoc = frame.quoted?.kind === "documentMessage" ? getDocNode(frame.quoted.raw || frame.quoted) : null;
-  if (quotedDoc) {
-    if (!isAllowedJsDoc(quotedDoc)) {
-      return { ok: false, error: `Unsupported file '${quotedDoc.fileName || "unknown"}'. Only .js documents are allowed.` };
-    }
-    const buf = await frame.download(frame.quoted);
-    if (buf.length > MAX_PLUGIN_BYTES) {
-      return { ok: false, error: `Plugin exceeds ${Math.round(MAX_PLUGIN_BYTES / 1024)} KB limit.` };
-    }
-    return {
-      ok: true,
-      code: buf.toString("utf8"),
-      docFileName: String(quotedDoc.fileName || "").trim(),
-      origin: `Document (${quotedDoc.fileName || "reply.js"})`
+      docFileName: fileName,
+      origin: `Document (${fileName || (picked.isQuoted ? "reply.js" : "upload.js")})`
     };
   }
 
   const quotedText = String(frame.quoted?.text || "").trim();
   if (quotedText) {
-    const code = stripCodeFence(quotedText);
+    const code = tone.stripFence(quotedText);
     if (Buffer.byteLength(code, "utf8") > MAX_PLUGIN_BYTES) {
       return { ok: false, error: `Plugin exceeds ${Math.round(MAX_PLUGIN_BYTES / 1024)} KB limit.` };
     }
@@ -172,7 +145,7 @@ async function extractPluginSource(frame, inlineCode) {
 
   const inline = String(inlineCode || "").trim();
   if (inline) {
-    const code = stripCodeFence(inline);
+    const code = tone.stripFence(inline);
     if (Buffer.byteLength(code, "utf8") > MAX_PLUGIN_BYTES) {
       return { ok: false, error: `Plugin exceeds ${Math.round(MAX_PLUGIN_BYTES / 1024)} KB limit.` };
     }
@@ -198,7 +171,7 @@ const yuzuken = async (frame) => {
       if (c.policy.locked) tags.push("locked");
       if (off) tags.push("off");
       const suffix = tags.length ? ` · ${tags.join(", ")}` : "";
-      return `${off ? "○" : "●"} ${c.aliases[0]}  (${rel})${suffix}`;
+      return `${off ? "○" : "●"} ${c.meta.cmd[0]}  (${rel})${suffix}`;
     });
     return frame.reply(lines.join("\n"), { head: `Plugins (${all.length})` });
   }
@@ -208,7 +181,7 @@ const yuzuken = async (frame) => {
     if (!hits.length) return frame.note("No matching plugins.");
     const lines = hits.map((c) => {
       const rel = loader.getMeta(c.id)?.relPath || "";
-      return `${c.id} · ${c.aliases.join(", ")} (${rel})`;
+      return `${c.id} · ${c.meta.cmd.join(", ")} (${rel})`;
     });
     return frame.reply(lines.join("\n"), { head: `Matches (${hits.length})` });
   }
@@ -225,17 +198,17 @@ const yuzuken = async (frame) => {
     const rows = tone.pairs(
       [
         ["ID", cmd.id],
-        ["Name", cmd.meta?.name || cmd.label],
+        ["Name", cmd.meta.name],
         ["Path", `waza/${relPath}`],
-        ["Group", tone.title(cmd.meta?.category || cmd.group)],
+        ["Group", tone.title(cmd.meta.category)],
         ["Menu", cmd.menu ? "Visible" : "Hidden"],
-        ["Aliases", cmd.aliases.map((a) => `${p}${a}`).join(", ")],
-        ["Desc", cmd.meta?.desc || cmd.note],
+        ["Aliases", cmd.meta.cmd.map((a) => `${p}${a}`).join(", ")],
+        ["Desc", cmd.meta.desc],
         ["Status", statusParts.join(" · ")]
       ],
       9
     );
-    return frame.reply(rows, { head: `Plugin · ${cmd.meta?.name || cmd.label}` });
+    return frame.reply(rows, { head: `Plugin · ${cmd.meta.name}` });
   }
 
   if (action === "get") {
@@ -263,7 +236,7 @@ const yuzuken = async (frame) => {
     return frame.reply(
       tone.pairs(
         [
-          ["Plugin", `${meta.cmd.id} (${meta.cmd.meta?.name || meta.cmd.label})`],
+          ["Plugin", `${meta.cmd.id} (${meta.cmd.meta.name})`],
           ["Path", `waza/${meta.relPath}`],
           ["Size", `${tone.bytes(buf.length)} · ${lines} lines`],
           ["Format", asText ? "Text" : `Document (${fileName})`]
@@ -287,11 +260,11 @@ const yuzuken = async (frame) => {
     const cmd = res.command;
     const pairs = [
       ["Status", res.replaced ? "Replaced" : "Installed"],
-      ["Plugin", `${cmd.id} (${cmd.meta?.name || cmd.label})`],
+      ["Plugin", `${cmd.id} (${cmd.meta.name})`],
       ["Path", `waza/${res.relPath}`],
-      ["Group", tone.title(cmd.meta?.category || cmd.group)],
+      ["Group", tone.title(cmd.meta.category)],
       ["Menu", cmd.menu ? "Visible" : "Hidden"],
-      ["Cmd", cmd.aliases.map((a) => `${p}${a}`).join(", ")],
+      ["Cmd", cmd.meta.cmd.map((a) => `${p}${a}`).join(", ")],
       ["Source", src.origin]
     ];
     if (res.prevRelPath && res.prevRelPath !== res.relPath) {

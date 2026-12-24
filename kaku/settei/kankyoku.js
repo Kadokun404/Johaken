@@ -55,5 +55,3 @@ export function readConfig(env = process.env) {
     }
   };
 }
-
-export const config = readConfig();

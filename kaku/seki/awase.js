@@ -6,6 +6,19 @@ function tokenize(raw) {
   return { head: m[1].toLowerCase(), argText, args: argText ? argText.split(/\s+/) : [] };
 }
 
+function matchSysShortcut(input, loader) {
+  if (input.startsWith("!!")) return { alias: "!!", argText: input.slice(2).trim() };
+  if (input.startsWith("$")) return { alias: "$", argText: input.slice(1).trim() };
+  if (input.startsWith("!")) {
+    const afterBang = input.slice(1);
+    const trimmed = afterBang.trim();
+    if (!afterBang || /^\s/.test(afterBang) || !loader.resolve(tokenize(trimmed).head)) {
+      return { alias: "!", argText: trimmed };
+    }
+  }
+  return null;
+}
+
 export async function matcherGuard(frame, next) {
   const input = (frame.action?.id || frame.text || "").trim();
   if (!input) {
@@ -19,41 +32,15 @@ export async function matcherGuard(frame, next) {
 
   if (frame.isOwner) {
     const sysCmd = loader.get("root.sys");
-    if (sysCmd) {
-      if (input.startsWith("!!")) {
-        const argText = input.slice(2).trim();
-        frame.prefix = "";
-        frame.alias = "!!";
-        frame.argText = argText;
-        frame.args = argText ? argText.split(/\s+/) : [];
-        frame.cmd = sysCmd;
-        await next();
-        return;
-      }
-      if (input.startsWith("$")) {
-        const argText = input.slice(1).trim();
-        frame.prefix = "";
-        frame.alias = "$";
-        frame.argText = argText;
-        frame.args = argText ? argText.split(/\s+/) : [];
-        frame.cmd = sysCmd;
-        await next();
-        return;
-      }
-      if (input.startsWith("!")) {
-        const afterBang = input.slice(1);
-        const trimmed = afterBang.trim();
-        const firstToken = tokenize(trimmed).head;
-        if (!afterBang || /^\s/.test(afterBang) || !loader.resolve(firstToken)) {
-          frame.prefix = "";
-          frame.alias = "!";
-          frame.argText = trimmed;
-          frame.args = trimmed ? trimmed.split(/\s+/) : [];
-          frame.cmd = sysCmd;
-          await next();
-          return;
-        }
-      }
+    const shortcut = sysCmd ? matchSysShortcut(input, loader) : null;
+    if (shortcut) {
+      frame.prefix = "";
+      frame.alias = shortcut.alias;
+      frame.argText = shortcut.argText;
+      frame.args = shortcut.argText ? shortcut.argText.split(/\s+/) : [];
+      frame.cmd = sysCmd;
+      await next();
+      return;
     }
   }
 

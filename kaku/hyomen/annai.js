@@ -15,17 +15,18 @@ function policyTags(policy = {}) {
 
 export function renderManual(cmd, prefix = ".") {
   const p = prefix || ".";
+  const { name, category, cmd: aliases, desc } = cmd.meta;
   const rows = tone.pairs(
     [
       ["ID", cmd.id],
-      ["Group", tone.title(cmd.group)],
-      ["Aliases", cmd.aliases.map((a) => `${p}${a}`).join(", ")],
+      ["Group", tone.title(category)],
+      ["Aliases", aliases.map((a) => `${p}${a}`).join(", ")],
       ["Access", policyTags(cmd.policy)]
     ],
     8
   );
 
-  const lines = [cmd.note, "", rows];
+  const lines = [desc, "", rows];
   if (cmd.usage) {
     lines.push("", `Usage    ${cmd.usage.replaceAll("{p}", p)}`);
   }
@@ -33,7 +34,7 @@ export function renderManual(cmd, prefix = ".") {
     lines.push(`Example  ${cmd.examples.map((e) => e.replaceAll("{p}", p)).join(" · ")}`);
   }
   return {
-    head: tone.title(cmd.label),
+    head: tone.title(name),
     footer: lines.join("\n")
   };
 }

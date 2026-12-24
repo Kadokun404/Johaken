@@ -26,5 +26,3 @@ export function createDirs(rootDir = DEFAULT_ROOT) {
     backups: path.join(data, "hokan")
   };
 }
-
-export const dirs = createDirs();

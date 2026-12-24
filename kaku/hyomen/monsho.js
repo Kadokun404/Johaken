@@ -2,21 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { prepareWAMessageMedia } from "baileys";
-
-let sharpMod = null;
-async function loadSharp() {
-  if (!sharpMod) {
-    const mod = await import("sharp");
-    sharpMod = mod.default;
-    try {
-      sharpMod.cache(false);
-      sharpMod.concurrency(1);
-    } catch {
-      // Non-fatal
-    }
-  }
-  return sharpMod;
-}
+import { loadSharp } from "#hashi/harigami.js";
 
 const HEADER_CACHE_TTL_MS = 15 * 60 * 1000;
 const socketThumbCache = new WeakMap();

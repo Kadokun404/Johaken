@@ -18,8 +18,8 @@ test("defineCommand & verifyCommand validate specs", () => {
     note: "sample command",
     run: async () => {}
   });
-  assert.equal(cmd.group, "base");
-  assert.deepEqual([...cmd.aliases], ["hi", "hello"]);
+  assert.equal(cmd.meta.category, "base");
+  assert.deepEqual([...cmd.meta.cmd], ["hi", "hello"]);
   assert.deepEqual(verifyCommand(cmd), { ok: true, issues: [] });
   assert.equal(verifyCommand({ id: "" }).ok, false);
 });
@@ -154,10 +154,14 @@ test("normalizeCommand supports yuzuken.menu and yuzuken.meta function exports",
   assert.equal(cmd.id, "fun.dice");
   assert.equal(cmd.menu, true);
   assert.equal(cmd.policy.hidden, false);
-  assert.equal(cmd.group, "fun");
-  assert.equal(cmd.label, "Dice");
-  assert.equal(cmd.note, "Roll a six-sided die");
-  assert.deepEqual([...cmd.aliases], ["dice", "roll"]);
+  assert.equal(cmd.meta.category, "fun");
+  assert.equal(cmd.meta.name, "Dice");
+  assert.equal(cmd.meta.desc, "Roll a six-sided die");
+  assert.deepEqual([...cmd.meta.cmd], ["dice", "roll"]);
+  assert.equal("label" in cmd, false);
+  assert.equal("group" in cmd, false);
+  assert.equal("aliases" in cmd, false);
+  assert.equal("note" in cmd, false);
   assert.deepEqual(cmd.meta, {
     name: "Dice",
     cmd: ["dice", "roll"],

@@ -9,7 +9,7 @@ import makeWASocket, {
 } from "baileys";
 import { createWaLogger } from "#kaku/mado.js";
 
-export function makeMessageId() {
+function makeMessageId() {
   return `YZK-${crypto.randomBytes(12).toString("hex").toUpperCase()}`;
 }
 

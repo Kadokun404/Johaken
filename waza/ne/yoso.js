@@ -27,12 +27,7 @@ const yuzuken = async (frame) => {
       return frame.ok("Menu thumbnail reset to default.");
     }
 
-    const target =
-      frame.kind === "imageMessage"
-        ? frame.rawMessage
-        : frame.quoted?.kind === "imageMessage"
-          ? frame.quoted
-          : null;
+    const target = frame.pickMedia("imageMessage")?.target;
     if (!target) {
       return frame.note("Reply to an image with 'style thumb', or use 'style thumb on|off|reset'.");
     }

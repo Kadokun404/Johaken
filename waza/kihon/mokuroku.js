@@ -3,9 +3,8 @@ import { tone } from "#hyomen/hibiki.js";
 
 function renderGroup(group, prefix) {
   const lines = group.commands.map((cmd) => {
-    const primary = cmd.meta?.cmd?.[0] ?? cmd.aliases[0];
-    const desc = cmd.meta?.desc ?? cmd.note;
-    return `${prefix}${primary.padEnd(10, " ")} ${desc}`;
+    const primary = cmd.meta.cmd[0];
+    return `${prefix}${primary.padEnd(10, " ")} ${cmd.meta.desc}`;
   });
   return `${tone.title(group.name)}\n${lines.join("\n")}`;
 }
@@ -14,11 +13,11 @@ function renderGuide(groups, prefix, total) {
   const header = `Complete feature guide (${total} commands). Run ${prefix}<cmd> -h for individual command help.`;
   const sections = groups.map((group) => {
     const entries = group.commands.map((cmd) => {
-      const cmdList = cmd.meta?.cmd ?? cmd.aliases;
+      const cmdList = cmd.meta.cmd;
       const primary = cmdList[0];
       const restAliases = cmdList.slice(1).map((a) => `${prefix}${a}`);
       const extras = restAliases.length ? ` (${restAliases.join(", ")})` : "";
-      const rawDesc = cmd.meta?.desc ?? cmd.note;
+      const rawDesc = cmd.meta.desc;
       const note = rawDesc.endsWith(".") ? rawDesc : `${rawDesc}.`;
       const usage = (cmd.usage || `{p}${primary}`).replaceAll("{p}", prefix);
       const lines = [`• ${prefix}${primary}${extras}`, `  ${note}`, `  Usage: ${usage}`];
@@ -71,10 +70,7 @@ const yuzuken = async (frame) => {
 
   if (!target) {
     const overview = tone.pairs(
-      groups.map((g) => [
-        tone.title(g.name),
-        g.commands.map((c) => c.meta?.cmd?.[0] ?? c.aliases[0]).join(", ")
-      ]),
+      groups.map((g) => [tone.title(g.name), g.commands.map((c) => c.meta.cmd[0]).join(", ")]),
       8
     );
     const footer = [

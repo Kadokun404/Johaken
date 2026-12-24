@@ -6,7 +6,8 @@ import {
   decodeSender,
   decodeText,
   isSelfFrame,
-  phoneDigits
+  phoneDigits,
+  unwrapMessage
 } from "#tsushin/kaidoku.js";
 import { sendSurface } from "#hyomen/todoke.js";
 import { SheetBuilder } from "#hyomen/fuda.js";
@@ -152,6 +153,19 @@ export function createFrame({ rawMessage, sock, runtime, roomMeta = null }) {
 
     sheet() {
       return new SheetBuilder(sock, jid, rawMessage);
+    },
+
+    pickMedia(kinds) {
+      const allowed = kinds instanceof Set ? kinds : new Set(Array.isArray(kinds) ? kinds : [kinds]);
+      if (allowed.has(kind)) {
+        const inner = unwrapMessage(rawMessage?.message);
+        return { kind, node: inner?.[kind] || null, target: rawMessage, isQuoted: false };
+      }
+      if (quoted && allowed.has(quoted.kind)) {
+        const inner = unwrapMessage(quoted.raw?.message || quoted.message);
+        return { kind: quoted.kind, node: inner?.[quoted.kind] || null, target: quoted, isQuoted: true };
+      }
+      return null;
     },
 
     download(target = rawMessage) {

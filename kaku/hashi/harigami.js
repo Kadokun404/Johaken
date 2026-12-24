@@ -1,7 +1,7 @@
 let sharpMod = null;
 let webpMod = null;
 
-async function loadSharp() {
+export async function loadSharp() {
   if (!sharpMod) {
     const mod = await import("sharp");
     sharpMod = mod.default;

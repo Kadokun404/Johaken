@@ -8,12 +8,7 @@ const yuzuken = async (frame) => {
   const webp = frame.runtime.adapters.webp;
 
   if (frame.alias === "toimg") {
-    const target =
-      frame.kind === "stickerMessage"
-        ? frame.rawMessage
-        : frame.quoted?.kind === "stickerMessage"
-          ? frame.quoted
-          : null;
+    const target = frame.pickMedia("stickerMessage")?.target;
     if (!target) return frame.note(`Reply to a sticker with ${frame.prefix}toimg.`);
 
     await frame.react("⏳");
@@ -22,12 +17,7 @@ const yuzuken = async (frame) => {
     return frame.react("✅");
   }
 
-  const target =
-    frame.kind === "imageMessage"
-      ? frame.rawMessage
-      : frame.quoted?.kind === "imageMessage"
-        ? frame.quoted
-        : null;
+  const target = frame.pickMedia("imageMessage")?.target;
   if (!target) return frame.note(`Send or reply to an image with ${frame.prefix}s [pack | author].`);
 
   await frame.react("⏳");

@@ -57,7 +57,7 @@ export function splitTextIntoChunks(text, maxLen = 180, maxChunks = 6) {
   return chunks.slice(0, maxChunks);
 }
 
-export async function fetchVoiceChunk(text, slug = "anime-girl-shy") {
+async function fetchVoiceChunk(text, slug = "anime-girl-shy") {
   const safeSlug = String(slug || "anime-girl-shy").trim() || "anime-girl-shy";
   const res = await fetch(TTS_ENDPOINT, {
     method: "POST",
@@ -94,7 +94,7 @@ export async function fetchVoiceChunk(text, slug = "anime-girl-shy") {
   return Buffer.from(await audioRes.arrayBuffer());
 }
 
-export async function mergeMp3ToOpusBuffer(mp3Buffers, cacheDir = path.join(os.tmpdir(), "yuzuken-koe")) {
+async function mergeMp3ToOpusBuffer(mp3Buffers, cacheDir = path.join(os.tmpdir(), "yuzuken-koe")) {
   if (!Array.isArray(mp3Buffers) || mp3Buffers.length === 0) {
     throw new Error("No audio chunks to convert.");
   }

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { prepareWAMessageMedia } from "baileys";
+import { NATIVE_FLOW_NODES, quoteInfo } from "#hyomen/todoke.js";
 
 export class SheetBuilder {
   #sock;
@@ -95,13 +96,8 @@ export class SheetBuilder {
       interactiveMessage.header = { title: this.#headerText, hasMediaAttachment: false };
     }
 
-    if (this.#quoted?.key) {
-      interactiveMessage.contextInfo = {
-        stanzaId: this.#quoted.key.id,
-        participant: this.#quoted.key.participant || this.#quoted.key.remoteJid,
-        quotedMessage: this.#quoted.message
-      };
-    }
+    const ctxInfo = quoteInfo(this.#quoted);
+    if (ctxInfo) interactiveMessage.contextInfo = ctxInfo;
 
     try {
       if (this.#headerMedia) {
@@ -125,21 +121,7 @@ export class SheetBuilder {
           interactiveMessage,
           messageContextInfo: { messageSecret: crypto.randomBytes(32) }
         },
-        {
-          additionalNodes: [
-            {
-              tag: "biz",
-              attrs: {},
-              content: [
-                {
-                  tag: "interactive",
-                  attrs: { type: "native_flow", v: "1" },
-                  content: [{ tag: "native_flow", attrs: { v: "9", name: "mixed" } }]
-                }
-              ]
-            }
-          ]
-        }
+        { additionalNodes: NATIVE_FLOW_NODES }
       );
     } catch {
       const text = fallback || [this.#bodyText, this.#footerText].filter(Boolean).join("\n\n");

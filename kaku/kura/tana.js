@@ -1,12 +1,9 @@
 import path from "node:path";
 import { DiskJson } from "#kura/hako.js";
 import { LruCache } from "#kura/kioku.js";
+import { phoneDigits } from "#tsushin/kaidoku.js";
 
-function numOnly(jid) {
-  return String(jid || "").split("@")[0].split(":")[0].replace(/\D/g, "");
-}
-
-export const DEFAULT_OWNER_PREFIXES = [".", "!", "/", "#", "?", "~", "-", "+"];
+const DEFAULT_OWNER_PREFIXES = [".", "!", "/", "#", "?", "~", "-", "+"];
 
 function normalizeOwnerCfg(raw, fallback) {
   const symbols =
@@ -21,7 +18,31 @@ function normalizeOwnerCfg(raw, fallback) {
   };
 }
 
+function removeSymbol(list, target, fallback) {
+  const raw = String(target || "").trim();
+  const next = [...list];
+  if (/^\d+$/.test(raw)) {
+    const i = Number(raw) - 1;
+    if (i >= 0 && i < next.length) next.splice(i, 1);
+  } else {
+    const kept = next.filter((s) => s !== raw);
+    next.length = 0;
+    next.push(...kept);
+  }
+  if (!next.length) next.push(fallback);
+  return next;
+}
+
 function buildPrefixStore(store, fallback) {
+  const updateOwner = async (fn) => {
+    await store.update((d) => {
+      const cur = normalizeOwnerCfg(d.owner, fallback);
+      fn(cur);
+      d.owner = cur;
+    });
+    return normalizeOwnerCfg(store.get().owner, fallback);
+  };
+
   return {
     store,
     global() {
@@ -31,47 +52,18 @@ function buildPrefixStore(store, fallback) {
     owner() {
       return normalizeOwnerCfg(store.get().owner, fallback);
     },
-    async setOwnerMulti(flag) {
-      await store.update((d) => {
-        const cur = normalizeOwnerCfg(d.owner, fallback);
-        cur.multi = Boolean(flag);
-        d.owner = cur;
-      });
-      return this.owner();
-    },
-    async setOwnerNoPrefix(flag) {
-      await store.update((d) => {
-        const cur = normalizeOwnerCfg(d.owner, fallback);
-        cur.noPrefix = Boolean(flag);
-        d.owner = cur;
-      });
-      return this.owner();
-    },
-    async addOwnerSymbol(sym) {
+    setOwnerMulti: (flag) => updateOwner((cur) => { cur.multi = Boolean(flag); }),
+    setOwnerNoPrefix: (flag) => updateOwner((cur) => { cur.noPrefix = Boolean(flag); }),
+    addOwnerSymbol: (sym) => {
       const clean = String(sym || "").trim();
-      if (!clean) throw new Error("prefix symbol cannot be empty");
-      await store.update((d) => {
-        const cur = normalizeOwnerCfg(d.owner, fallback);
+      if (!clean) return Promise.reject(new Error("prefix symbol cannot be empty"));
+      return updateOwner((cur) => {
         if (!cur.symbols.includes(clean)) cur.symbols.push(clean);
-        d.owner = cur;
       });
-      return this.owner();
     },
-    async removeOwnerSymbol(target) {
-      const raw = String(target || "").trim();
-      await store.update((d) => {
-        const cur = normalizeOwnerCfg(d.owner, fallback);
-        if (/^\d+$/.test(raw)) {
-          const i = Number(raw) - 1;
-          if (i >= 0 && i < cur.symbols.length) cur.symbols.splice(i, 1);
-        } else {
-          cur.symbols = cur.symbols.filter((s) => s !== raw);
-        }
-        if (!cur.symbols.length) cur.symbols.push(fallback);
-        d.owner = cur;
-      });
-      return this.owner();
-    },
+    removeOwnerSymbol: (target) => updateOwner((cur) => {
+      cur.symbols = removeSymbol(cur.symbols, target, fallback);
+    }),
     async setGlobalEnabled(flag) {
       await store.update((d) => {
         d.global.enabled = Boolean(flag);
@@ -87,15 +79,8 @@ function buildPrefixStore(store, fallback) {
       return this.global();
     },
     async removeGlobal(target) {
-      const raw = String(target || "").trim();
       await store.update((d) => {
-        if (/^\d+$/.test(raw)) {
-          const i = Number(raw) - 1;
-          if (i >= 0 && i < d.global.symbols.length) d.global.symbols.splice(i, 1);
-        } else {
-          d.global.symbols = d.global.symbols.filter((s) => s !== raw);
-        }
-        if (!d.global.symbols.length) d.global.symbols.push(fallback);
+        d.global.symbols = removeSymbol(d.global.symbols, target, fallback);
       });
       return this.global();
     },
@@ -132,10 +117,9 @@ function buildPrefixStore(store, fallback) {
             ...(custom?.symbol ? [custom.symbol] : []),
             ...(Array.isArray(d.global?.symbols) ? d.global.symbols : [fallback])
           ];
-          const symbols = [...new Set([...ownerCfg.symbols, ...baseSymbols])];
           return {
             enabled: !ownerCfg.noPrefix,
-            symbols,
+            symbols: [...new Set([...ownerCfg.symbols, ...baseSymbols])],
             custom: Boolean(custom),
             multi: true,
             scope: "owner"
@@ -212,12 +196,12 @@ function buildStyleStore(store, defaults) {
     get() {
       return { ...defaults, ...store.get() };
     },
-    async patch(partial) {
+    patch(partial) {
       return store.update((d) => {
         Object.assign(d, partial);
       });
     },
-    async reset() {
+    reset() {
       return store.set({ ...defaults });
     }
   };
@@ -239,72 +223,61 @@ function buildRoomsStore(store) {
     }
   });
 
+  const normalizeRoom = (saved) => {
+    const base = seed();
+    if (!saved) return base;
+    return {
+      greet: { ...base.greet, ...(saved.greet || {}) },
+      nolink: {
+        ...base.nolink,
+        ...(saved.nolink || {}),
+        maxStrikes: Math.max(1, Number(saved.nolink?.maxStrikes) || 3),
+        strikes: { ...(saved.nolink?.strikes || {}) }
+      }
+    };
+  };
+
+  const updateRoom = (jid, fn) =>
+    store.update((d) => {
+      const room = normalizeRoom(d[jid]);
+      fn(room);
+      d[jid] = room;
+    });
+
   return {
     store,
     get(jid) {
-      const saved = store.get()[jid];
-      const base = seed();
-      if (!saved) return base;
-      return {
-        greet: { ...base.greet, ...(saved.greet || {}) },
-        nolink: {
-          ...base.nolink,
-          ...(saved.nolink || {}),
-          maxStrikes: Math.max(1, Number(saved.nolink?.maxStrikes) || 3),
-          strikes: { ...(saved.nolink?.strikes || {}) }
-        }
-      };
+      return normalizeRoom(store.get()[jid]);
     },
     async patchGreet(jid, patch) {
-      await store.update((d) => {
-        const base = seed();
-        const curr = d[jid] || base;
-        d[jid] = { ...base, ...curr, greet: { ...base.greet, ...(curr.greet || {}), ...patch } };
+      await updateRoom(jid, (room) => {
+        Object.assign(room.greet, patch);
       });
       return this.get(jid).greet;
     },
     async patchNolink(jid, patch) {
-      await store.update((d) => {
-        const base = seed();
-        const curr = d[jid] || base;
-        const prevNolink = { ...base.nolink, ...(curr.nolink || {}) };
-        const strikes =
-          patch.strikes !== undefined ? { ...patch.strikes } : { ...(prevNolink.strikes || {}) };
-        d[jid] = {
-          ...base,
-          ...curr,
-          nolink: { ...prevNolink, ...patch, strikes }
-        };
+      await updateRoom(jid, (room) => {
+        const strikes = patch.strikes !== undefined ? { ...patch.strikes } : room.nolink.strikes;
+        room.nolink = { ...room.nolink, ...patch, strikes };
       });
       return this.get(jid).nolink;
     },
     async addStrike(jid, userKey) {
       let result = { count: 1, max: 3 };
-      await store.update((d) => {
-        const base = seed();
-        const curr = d[jid] || base;
-        const prevNolink = { ...base.nolink, ...(curr.nolink || {}) };
-        const strikes = { ...(prevNolink.strikes || {}) };
-        const max = Math.max(1, Number(prevNolink.maxStrikes) || 3);
+      await updateRoom(jid, (room) => {
+        const max = Math.max(1, Number(room.nolink.maxStrikes) || 3);
         const key = String(userKey || "member");
-        const count = (Number(strikes[key]) || 0) + 1;
-        strikes[key] = count;
-        d[jid] = {
-          ...base,
-          ...curr,
-          nolink: { ...prevNolink, maxStrikes: max, strikes }
-        };
+        const count = (Number(room.nolink.strikes[key]) || 0) + 1;
+        room.nolink.maxStrikes = max;
+        room.nolink.strikes[key] = count;
         result = { count, max };
       });
       return result;
     },
     async resetStrike(jid, userKey = null) {
       let cleared = 0;
-      await store.update((d) => {
-        const base = seed();
-        const curr = d[jid] || base;
-        const prevNolink = { ...base.nolink, ...(curr.nolink || {}) };
-        const strikes = { ...(prevNolink.strikes || {}) };
+      await updateRoom(jid, (room) => {
+        const strikes = room.nolink.strikes;
         if (userKey !== null && userKey !== undefined) {
           const key = String(userKey);
           if (Object.prototype.hasOwnProperty.call(strikes, key)) {
@@ -313,13 +286,8 @@ function buildRoomsStore(store) {
           }
         } else {
           cleared = Object.keys(strikes).length;
-          for (const k of Object.keys(strikes)) delete strikes[k];
+          room.nolink.strikes = {};
         }
-        d[jid] = {
-          ...base,
-          ...curr,
-          nolink: { ...prevNolink, strikes }
-        };
       });
       return cleared;
     }
@@ -362,9 +330,9 @@ function buildPeopleStore(store) {
       if (!jidOrLid) return "";
       if (String(jidOrLid).endsWith("@lid")) {
         const mapped = byLid.get(jidOrLid);
-        if (mapped?.pn) return numOnly(mapped.pn);
+        if (mapped?.pn) return phoneDigits(mapped.pn);
       }
-      return numOnly(jidOrLid);
+      return phoneDigits(jidOrLid);
     },
     flush() {
       return store.flush();
@@ -567,44 +535,43 @@ function buildBotLockStore(store) {
       ? [...new Set(arr.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean))]
       : [];
 
+  const get = () => {
+    const d = store.get();
+    return {
+      isLocked: Boolean(d.isLocked),
+      lockedNames: normList(d.lockedNames),
+      updatedAt: d.updatedAt || null,
+      updatedBy: d.updatedBy || null
+    };
+  };
+
+  const mutate = async (name, by, updater) => {
+    const target = name ? String(name).trim().toLowerCase() : "";
+    await store.update((d) => {
+      updater(d, target, normList(d.lockedNames));
+      d.updatedAt = new Date().toISOString();
+      d.updatedBy = by || null;
+    });
+    return get();
+  };
+
   return {
     store,
-    get() {
-      const d = store.get();
-      return {
-        isLocked: Boolean(d.isLocked),
-        lockedNames: normList(d.lockedNames),
-        updatedAt: d.updatedAt || null,
-        updatedBy: d.updatedBy || null
-      };
-    },
+    get,
     isLocked(botName = "") {
-      const d = this.get();
+      const d = get();
       if (d.isLocked) return true;
       const target = String(botName || "").trim().toLowerCase();
       return Boolean(target && d.lockedNames.includes(target));
     },
-    async lock(name = null, by = null) {
-      const target = name ? String(name).trim().toLowerCase() : "";
-      await store.update((d) => {
-        const names = normList(d.lockedNames);
-        if (target) {
-          if (!names.includes(target)) names.push(target);
-          d.lockedNames = names;
-          d.isLocked = Boolean(d.isLocked);
-        } else {
-          d.isLocked = true;
-          d.lockedNames = names;
-        }
-        d.updatedAt = new Date().toISOString();
-        d.updatedBy = by || null;
-      });
-      return this.get();
-    },
-    async unlock(name = null, by = null) {
-      const target = name ? String(name).trim().toLowerCase() : "";
-      await store.update((d) => {
-        const names = normList(d.lockedNames);
+    lock: (name = null, by = null) =>
+      mutate(name, by, (d, target, names) => {
+        if (target && !names.includes(target)) names.push(target);
+        d.lockedNames = names;
+        d.isLocked = target ? Boolean(d.isLocked) : true;
+      }),
+    unlock: (name = null, by = null) =>
+      mutate(name, by, (d, target, names) => {
         if (target) {
           d.lockedNames = names.filter((n) => n !== target);
           d.isLocked = Boolean(d.isLocked);
@@ -612,11 +579,7 @@ function buildBotLockStore(store) {
           d.isLocked = false;
           d.lockedNames = [];
         }
-        d.updatedAt = new Date().toISOString();
-        d.updatedBy = by || null;
-      });
-      return this.get();
-    },
+      }),
     flush() {
       return store.flush();
     }
@@ -632,60 +595,47 @@ export async function createStores(dirs, config) {
     thumbnail: true
   };
 
-  const prefixes = new DiskJson(path.join(dirs.db, "shirushi.json"), {
-    global: { enabled: true, symbols: [config.defaultPrefix] },
-    owner: { multi: true, noPrefix: true, symbols: [...DEFAULT_OWNER_PREFIXES] },
-    rooms: {}
-  });
-  const cmdState = new DiskJson(path.join(dirs.db, "waza.json"), {
-    disabled: [],
-    trash: []
-  });
-  const style = new DiskJson(path.join(dirs.db, "yoso.json"), defaultStyle);
-  const rooms = new DiskJson(path.join(dirs.db, "heya.json"), {});
-  const people = new DiskJson(path.join(dirs.db, "hito.json"), { items: {} });
-  const threads = new DiskJson(path.join(dirs.db, "suji.json"), { items: {} });
-  const aiMemory = new DiskJson(path.join(dirs.db, "chie.json"), {});
-  const rebootMark = new DiskJson(path.join(dirs.db, "saikido.json"), { jid: null, at: null });
-  const pendingJoins = new DiskJson(path.join(dirs.db, "machi.json"), { items: {} });
-  const botMode = new DiskJson(dirs.botModeFile || path.join(dirs.data, "jotai.json"), {
-    isPublic: true,
-    updatedAt: null,
-    updatedBy: null
-  });
-  const botLock = new DiskJson(dirs.lockFile || path.join(dirs.data, "fuin.json"), {
-    isLocked: false,
-    lockedNames: [],
-    updatedAt: null,
-    updatedBy: null
-  });
+  const rawStores = {
+    prefixes: new DiskJson(path.join(dirs.db, "shirushi.json"), {
+      global: { enabled: true, symbols: [config.defaultPrefix] },
+      owner: { multi: true, noPrefix: true, symbols: [...DEFAULT_OWNER_PREFIXES] },
+      rooms: {}
+    }),
+    cmdState: new DiskJson(path.join(dirs.db, "waza.json"), { disabled: [], trash: [] }),
+    style: new DiskJson(path.join(dirs.db, "yoso.json"), defaultStyle),
+    rooms: new DiskJson(path.join(dirs.db, "heya.json"), {}),
+    people: new DiskJson(path.join(dirs.db, "hito.json"), { items: {} }),
+    threads: new DiskJson(path.join(dirs.db, "suji.json"), { items: {} }),
+    aiMemory: new DiskJson(path.join(dirs.db, "chie.json"), {}),
+    rebootMark: new DiskJson(path.join(dirs.db, "saikido.json"), { jid: null, at: null }),
+    pendingJoins: new DiskJson(path.join(dirs.db, "machi.json"), { items: {} }),
+    botMode: new DiskJson(dirs.botModeFile || path.join(dirs.data, "jotai.json"), {
+      isPublic: true,
+      updatedAt: null,
+      updatedBy: null
+    }),
+    botLock: new DiskJson(dirs.lockFile || path.join(dirs.data, "fuin.json"), {
+      isLocked: false,
+      lockedNames: [],
+      updatedAt: null,
+      updatedBy: null
+    })
+  };
 
-  await Promise.all([
-    prefixes.init(),
-    cmdState.init(),
-    style.init(),
-    rooms.init(),
-    people.init(),
-    threads.init(),
-    aiMemory.init(),
-    rebootMark.init(),
-    pendingJoins.init(),
-    botMode.init(),
-    botLock.init()
-  ]);
+  await Promise.all(Object.values(rawStores).map((s) => s.init()));
 
   return {
-    prefixes: buildPrefixStore(prefixes, config.defaultPrefix),
-    cmdState: buildCmdStateStore(cmdState),
-    style: buildStyleStore(style, defaultStyle),
-    rooms: buildRoomsStore(rooms),
-    people: buildPeopleStore(people),
-    threads: buildThreadsStore(threads),
-    aiMemory: buildAiMemoryStore(aiMemory),
-    rebootMark: buildRebootMarkStore(rebootMark),
-    pendingJoins: buildPendingJoinsStore(pendingJoins),
-    botMode: buildBotModeStore(botMode),
-    botLock: buildBotLockStore(botLock),
+    prefixes: buildPrefixStore(rawStores.prefixes, config.defaultPrefix),
+    cmdState: buildCmdStateStore(rawStores.cmdState),
+    style: buildStyleStore(rawStores.style, defaultStyle),
+    rooms: buildRoomsStore(rawStores.rooms),
+    people: buildPeopleStore(rawStores.people),
+    threads: buildThreadsStore(rawStores.threads),
+    aiMemory: buildAiMemoryStore(rawStores.aiMemory),
+    rebootMark: buildRebootMarkStore(rawStores.rebootMark),
+    pendingJoins: buildPendingJoinsStore(rawStores.pendingJoins),
+    botMode: buildBotModeStore(rawStores.botMode),
+    botLock: buildBotLockStore(rawStores.botLock),
     caches: {
       messages: new LruCache(150, 10 * 60 * 1000),
       roomMeta: new LruCache(60, 5 * 60 * 1000),

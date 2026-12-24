@@ -105,10 +105,12 @@ test("tone & manual output minimalist english", () => {
   const m = renderManual(
     {
       id: "base.menu",
-      label: "Menu",
-      group: "base",
-      aliases: ["menu", "help"],
-      note: "Show command groups",
+      meta: {
+        name: "Menu",
+        category: "base",
+        cmd: ["menu", "help"],
+        desc: "Show command groups"
+      },
       usage: "{p}menu",
       examples: ["{p}menu all"],
       policy: { cooldownMs: 1500 }

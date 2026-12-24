@@ -1,7 +1,6 @@
 import path from "node:path";
 import { FileManager } from "#hashi/shorui.js";
 import { tone } from "#hyomen/hibiki.js";
-import { unwrapMessage } from "#tsushin/kaidoku.js";
 
 const MEDIA_KINDS = new Set(["documentMessage", "imageMessage", "videoMessage", "audioMessage"]);
 
@@ -43,12 +42,6 @@ const ACTION_MAP = new Map([
   ["empty", "empty"]
 ]);
 
-function stripCodeFence(raw) {
-  const s = String(raw || "").trim();
-  const match = s.match(/^```[a-z0-9_-]*\s*\r?\n([\s\S]*?)\r?\n```$/i);
-  return match ? match[1] : s;
-}
-
 function defaultFileNameFor(kind, node) {
   if (node?.fileName) return String(node.fileName).trim();
   if (kind === "imageMessage") return `image-${Date.now()}.jpg`;
@@ -60,13 +53,6 @@ function defaultFileNameFor(kind, node) {
 function isInsideWaza(relPath) {
   const clean = String(relPath || "").replace(/\\/g, "/").replace(/^\/+/, "");
   return clean === "waza" || clean.startsWith("waza/");
-}
-
-function formatSize(bytes) {
-  const n = Number(bytes) || 0;
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(2)} MB`;
 }
 
 function parseFileCommand(frame) {
@@ -124,32 +110,21 @@ function parseFileCommand(frame) {
 }
 
 async function extractContent(frame, rawPath, inlineText) {
-  const directMedia = MEDIA_KINDS.has(frame.kind);
-  if (directMedia) {
-    const inner = unwrapMessage(frame.rawMessage?.message);
-    const node = inner?.[frame.kind] || null;
-    const buf = await frame.download(frame.rawMessage);
-    const fallbackName = defaultFileNameFor(frame.kind, node);
+  const media = frame.pickMedia(MEDIA_KINDS);
+  if (media) {
+    const buf = await frame.download(media.target);
+    const fallbackName = defaultFileNameFor(media.kind, media.node);
     const targetPath = !rawPath
       ? fallbackName
       : rawPath.endsWith("/")
         ? `${rawPath}${fallbackName}`
         : rawPath;
-    return { ok: true, data: buf, targetPath, origin: `Media (${fallbackName})` };
-  }
-
-  const qKind = frame.quoted?.kind || "";
-  if (MEDIA_KINDS.has(qKind)) {
-    const inner = unwrapMessage(frame.quoted?.raw?.message || frame.quoted?.message);
-    const node = inner?.[qKind] || null;
-    const buf = await frame.download(frame.quoted);
-    const fallbackName = defaultFileNameFor(qKind, node);
-    const targetPath = !rawPath
-      ? fallbackName
-      : rawPath.endsWith("/")
-        ? `${rawPath}${fallbackName}`
-        : rawPath;
-    return { ok: true, data: buf, targetPath, origin: `Reply Media (${fallbackName})` };
+    return {
+      ok: true,
+      data: buf,
+      targetPath,
+      origin: `${media.isQuoted ? "Reply Media" : "Media"} (${fallbackName})`
+    };
   }
 
   if (!rawPath) {
@@ -158,11 +133,11 @@ async function extractContent(frame, rawPath, inlineText) {
 
   const quotedText = String(frame.quoted?.text || "");
   if (quotedText.trim()) {
-    return { ok: true, data: stripCodeFence(quotedText), targetPath: rawPath, origin: "Reply Text" };
+    return { ok: true, data: tone.stripFence(quotedText), targetPath: rawPath, origin: "Reply Text" };
   }
 
   if (inlineText.length > 0) {
-    return { ok: true, data: stripCodeFence(inlineText), targetPath: rawPath, origin: "Inline" };
+    return { ok: true, data: tone.stripFence(inlineText), targetPath: rawPath, origin: "Inline" };
   }
 
   return { ok: false, error: "No content provided. Attach a file, reply to text/media, or paste text on the next line." };
@@ -198,7 +173,7 @@ const yuzuken = async (frame) => {
       return frame.reply("Empty directory.", { head: `Files · ${res.relPath || "/"}` });
     }
     const lines = res.entries.map((e) =>
-      e.isDir ? `[D] ${e.name}/` : `[F] ${e.name}  (${formatSize(e.size)})`
+      e.isDir ? `[D] ${e.name}/` : `[F] ${e.name}  (${tone.bytes(e.size)})`
     );
     return frame.reply(lines.join("\n"), {
       head: `Files · ${res.relPath || "/"} (${res.entries.length})`
@@ -211,7 +186,7 @@ const yuzuken = async (frame) => {
     const rows = [
       ["Path", res.relPath],
       ["Type", res.isDir ? "Directory" : "File"],
-      ["Size", formatSize(res.size)]
+      ["Size", tone.bytes(res.size)]
     ];
     if (res.lines !== null) rows.push(["Lines", String(res.lines)]);
     if (res.mtime) rows.push(["Updated", res.mtime.toISOString().slice(0, 19).replace("T", " ")]);
@@ -223,7 +198,7 @@ const yuzuken = async (frame) => {
     const res = await fm.readText(a);
     if (!res.ok) return frame.err(res.error);
     const head = res.truncated
-      ? `File · ${res.relPath} (truncated · ${formatSize(res.totalBytes)})`
+      ? `File · ${res.relPath} (truncated · ${tone.bytes(res.totalBytes)})`
       : `File · ${res.relPath}`;
     return frame.reply(res.text || "(empty file)", { head });
   }
@@ -246,7 +221,7 @@ const yuzuken = async (frame) => {
     return frame.sendDoc(res.buffer, {
       fileName: res.fileName,
       mimetype,
-      caption: `${res.relPath} · ${formatSize(res.size)}`
+      caption: `${res.relPath} · ${tone.bytes(res.size)}`
     });
   }
 
@@ -259,7 +234,7 @@ const yuzuken = async (frame) => {
     const rows = [
       ["Status", res.replaced ? "Replaced" : "Created"],
       ["Path", res.relPath],
-      ["Size", formatSize(res.size)],
+      ["Size", tone.bytes(res.size)],
       ["Source", src.origin]
     ];
     if (reloaded) rows.push(["Plugins", "Reloaded"]);
@@ -318,7 +293,7 @@ const yuzuken = async (frame) => {
     const rows = [
       ["Status", res.purged ? "Deleted permanently" : "Moved to archive/"],
       ["Path", res.origPath],
-      ["Size", formatSize(res.size)]
+      ["Size", tone.bytes(res.size)]
     ];
     if (!res.purged) {
       rows.push(["Archive", res.archiveRel]);
@@ -332,7 +307,7 @@ const yuzuken = async (frame) => {
     const items = await fm.listArchive();
     if (!items.length) return frame.note("archive/ is empty.");
     const lines = items.map(
-      (i, idx) => `${idx + 1}. ${i.isDir ? "[D]" : "[F]"} ${i.origPath} (${formatSize(i.size)}) · ${i.id}`
+      (i, idx) => `${idx + 1}. ${i.isDir ? "[D]" : "[F]"} ${i.origPath} (${tone.bytes(i.size)}) · ${i.id}`
     );
     return frame.reply(lines.join("\n"), { head: `Archive (${items.length})` });
   }

@@ -402,12 +402,4 @@ export class LlmAdapter {
     }
     throw new Error("Invalid session export file.");
   }
-
-  exportData(userId) {
-    return this.#memory.exportData(userId);
-  }
-
-  importData(userId, payload) {
-    return this.#memory.importData(userId, payload);
-  }
 }

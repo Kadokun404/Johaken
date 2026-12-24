@@ -1,19 +1,5 @@
 import { tone } from "#hyomen/hibiki.js";
 
-function formatUptime(totalSec) {
-  const s = Math.max(0, Math.floor(Number(totalSec) || 0));
-  const d = Math.floor(s / 86400);
-  const h = Math.floor((s % 86400) / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const rem = s % 60;
-  const parts = [];
-  if (d > 0) parts.push(`${d}d`);
-  if (h > 0 || d > 0) parts.push(`${h}h`);
-  if (m > 0 || h > 0 || d > 0) parts.push(`${m}m`);
-  parts.push(`${rem}s`);
-  return parts.join(" ");
-}
-
 const yuzuken = async (frame) => {
   const m = process.memoryUsage();
 
@@ -24,7 +10,7 @@ const yuzuken = async (frame) => {
       ["Heap Total", tone.bytes(m.heapTotal)],
       ["External", tone.bytes(m.external)],
       ["Buffers", tone.bytes(m.arrayBuffers)],
-      ["Uptime", formatUptime(process.uptime())]
+      ["Uptime", tone.uptime(process.uptime(), { full: true })]
     ],
     11
   );

@@ -1,6 +1,6 @@
 import path from "node:path";
 
-export const DEFAULT_POLICY = Object.freeze({
+const DEFAULT_POLICY = Object.freeze({
   ownerOnly: false,
   groupOnly: false,
   privateOnly: false,
@@ -59,7 +59,7 @@ export function normalizeCommand(exported, filePath = "") {
         : typeof exported.aliases === "string"
           ? [exported.aliases]
           : [];
-  const aliases = Object.freeze(cleanAliases(rawCmds));
+  const cmd = Object.freeze(cleanAliases(rawCmds));
 
   let dirHint = "";
   if (filePath) {
@@ -79,7 +79,7 @@ export function normalizeCommand(exported, filePath = "") {
   const category = String(metaRaw.category || exported.group || dirHint || "misc").trim().toLowerCase();
   const name = String(metaRaw.name || exported.label || "").trim();
   const desc = String(metaRaw.desc || exported.note || "").trim();
-  const idFallback = category && (name || aliases[0]) ? `${category}.${slug(name || aliases[0])}` : "";
+  const idFallback = category && (name || cmd[0]) ? `${category}.${slug(name || cmd[0])}` : "";
   const id = String(metaRaw.id || exported.id || idFallback).trim();
 
   const policyRaw = {
@@ -107,20 +107,11 @@ export function normalizeCommand(exported, filePath = "") {
 
   return Object.freeze({
     id,
-    label: name,
-    group: category,
-    aliases,
     usage,
-    note: desc,
     examples,
     version,
     menu,
-    meta: Object.freeze({
-      name,
-      cmd: aliases,
-      desc,
-      category
-    }),
+    meta: Object.freeze({ name, cmd, desc, category }),
     policy,
     run
   });
@@ -135,27 +126,24 @@ export function verifyCommand(cmd) {
   if (!cmd || typeof cmd !== "object") {
     return { ok: false, issues: ["command export must be a function or object"] };
   }
-  const name = cmd.meta?.name ?? cmd.label;
-  const category = cmd.meta?.category ?? cmd.group;
-  const cmds = cmd.meta?.cmd ?? cmd.aliases;
-  const desc = cmd.meta?.desc ?? cmd.note;
+  const { name, category, cmd: aliases, desc } = cmd.meta || {};
 
   if (typeof cmd.id !== "string" || !cmd.id.trim()) {
     issues.push("missing non-empty 'id'");
   }
   if (typeof name !== "string" || !name.trim()) {
-    issues.push("missing non-empty 'meta.name' / 'label'");
+    issues.push("missing non-empty 'meta.name'");
   }
   if (typeof category !== "string" || !category.trim()) {
-    issues.push("missing non-empty 'meta.category' / 'group'");
+    issues.push("missing non-empty 'meta.category'");
   }
-  if (!Array.isArray(cmds) || cmds.length === 0) {
-    issues.push("'meta.cmd' / 'aliases' must be a non-empty array");
-  } else if (!cmds.every((a) => typeof a === "string" && a.trim().length > 0)) {
+  if (!Array.isArray(aliases) || aliases.length === 0) {
+    issues.push("'meta.cmd' must be a non-empty array");
+  } else if (!aliases.every((a) => typeof a === "string" && a.trim().length > 0)) {
     issues.push("all command aliases must be non-empty strings");
   }
   if (typeof desc !== "string" || !desc.trim()) {
-    issues.push("missing non-empty 'meta.desc' / 'note'");
+    issues.push("missing non-empty 'meta.desc'");
   }
   if (typeof cmd.menu !== "boolean") {
     issues.push("'menu' must be a boolean");

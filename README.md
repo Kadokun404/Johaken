@@ -47,7 +47,7 @@ switch at runtime with `.style mode <footer|card|plain>` (owner only):
 | `base` | `base.menu` | `menu`, `help`, `m`, `guide` | browse groups, `guide`, `all`, or `-t` plain |
 | `base` | `base.ping` | `ping`, `status`, `sys`, `mem` | latency, uptime, heap, host ram |
 | `base` | `base.runtime` | `runtime`, `uptime`, `rt` | bot uptime, host uptime, and runtime environment |
-| `base` | `base.memory` | `memory`, `ram` | node.js heap, rss, and host ram usage |
+| `base` | `base.memory` | `memory`, `ram`, `rss` | node.js heap, rss, and host ram usage |
 | `base` | `base.os` | `os`, `spec`, `host` | host os, cpu, memory, and disk specs |
 | `base` | `base.meta` | `info`, `whoami`, `roominfo` | sender or group details |
 | `intel` | `intel.ask` | `ai`, `ask`, `chat`, `g`, `gemini` | keyless gemini web sessions, `vn` voice note, `--rich`, `-e`/`-r` export/import, `reset` |

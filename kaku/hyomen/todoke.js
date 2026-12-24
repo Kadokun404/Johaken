@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { jidNormalizedUser } from "baileys";
 import { hashBuffer, prepareCardThumb, prepareHeaderImage } from "#hyomen/monsho.js";
 
-const NATIVE_FLOW_NODES = [
+export const NATIVE_FLOW_NODES = [
   {
     tag: "biz",
     attrs: {},
@@ -21,7 +21,7 @@ const NATIVE_FLOW_NODES = [
   }
 ];
 
-function quoteInfo(rawMessage, mentions) {
+export function quoteInfo(rawMessage, mentions) {
   const info = {};
   if (rawMessage?.key) {
     info.stanzaId = rawMessage.key.id;

@@ -6,7 +6,7 @@ import { normalizeCommand, verifyCommand } from "#kaku/katachi.js";
 
 const CMD_SUFFIX = ".js";
 
-export const CATEGORY_DIRS = Object.freeze({
+const CATEGORY_DIRS = Object.freeze({
   base: "kihon",
   kihon: "kihon",
   intel: "chie",
@@ -55,7 +55,7 @@ export function resolvePluginPath(candidate, { nameOrPath = "", docFileName = ""
     return parts.join("/");
   }
 
-  const dir = categoryToDir(candidate?.meta?.category || candidate?.group);
+  const dir = categoryToDir(candidate?.meta?.category);
 
   if (raw) {
     if (raw === "." || raw === "..") throw new Error("path traversal blocked");
@@ -163,7 +163,7 @@ export class CommandLoader {
       throw new Error(`duplicate command id '${cmd.id}' in ${relPath}`);
     }
     const clashes = [];
-    for (const alias of cmd.aliases) {
+    for (const alias of cmd.meta.cmd) {
       const taken = this.#byAlias.get(alias);
       if (taken) clashes.push(`${alias} (${taken.id})`);
     }
@@ -173,9 +173,10 @@ export class CommandLoader {
 
     this.#byId.set(cmd.id, cmd);
     this.#meta.set(cmd.id, { cmd, filePath, relPath });
-    for (const alias of cmd.aliases) this.#byAlias.set(alias, cmd);
-    if (!this.#byGroup.has(cmd.group)) this.#byGroup.set(cmd.group, []);
-    this.#byGroup.get(cmd.group).push(cmd);
+    for (const alias of cmd.meta.cmd) this.#byAlias.set(alias, cmd);
+    const group = cmd.meta.category;
+    if (!this.#byGroup.has(group)) this.#byGroup.set(group, []);
+    this.#byGroup.get(group).push(cmd);
   }
 
   #unregister(id) {
@@ -183,14 +184,15 @@ export class CommandLoader {
     if (!cmd) return false;
     this.#byId.delete(id);
     this.#meta.delete(id);
-    for (const alias of cmd.aliases) {
+    for (const alias of cmd.meta.cmd) {
       if (this.#byAlias.get(alias)?.id === id) this.#byAlias.delete(alias);
     }
-    const bucket = this.#byGroup.get(cmd.group);
+    const group = cmd.meta.category;
+    const bucket = this.#byGroup.get(group);
     if (bucket) {
       const kept = bucket.filter((item) => item.id !== id);
-      if (kept.length) this.#byGroup.set(cmd.group, kept);
-      else this.#byGroup.delete(cmd.group);
+      if (kept.length) this.#byGroup.set(group, kept);
+      else this.#byGroup.delete(group);
     }
     return true;
   }
@@ -224,7 +226,7 @@ export class CommandLoader {
     }
 
     for (const list of this.#byGroup.values()) {
-      list.sort((a, b) => (a.meta?.name || a.label).localeCompare(b.meta?.name || b.label));
+      list.sort((a, b) => a.meta.name.localeCompare(b.meta.name));
     }
 
     this.#log?.info(`loaded ${loaded}/${files.length} commands · ${this.#byGroup.size} groups`);
@@ -288,11 +290,11 @@ export class CommandLoader {
       const relPath = this.#meta.get(c.id)?.relPath?.toLowerCase() || "";
       return (
         c.id.toLowerCase().includes(q) ||
-        c.label.toLowerCase().includes(q) ||
-        c.group.toLowerCase().includes(q) ||
-        c.note.toLowerCase().includes(q) ||
+        c.meta.name.toLowerCase().includes(q) ||
+        c.meta.category.toLowerCase().includes(q) ||
+        c.meta.desc.toLowerCase().includes(q) ||
         relPath.includes(q) ||
-        c.aliases.some((a) => a.includes(q))
+        c.meta.cmd.some((a) => a.includes(q))
       );
     });
   }
@@ -338,7 +340,7 @@ export class CommandLoader {
     if (!meta) return { ok: false, error: `missing file metadata for '${current.id}'.` };
 
     const fresh = await this.#loadFile(meta.filePath);
-    for (const alias of fresh.aliases) {
+    for (const alias of fresh.meta.cmd) {
       const taken = this.#byAlias.get(alias);
       if (taken && taken.id !== current.id) {
         return { ok: false, error: `alias '${alias}' conflicts with '${taken.id}'.` };
@@ -347,7 +349,7 @@ export class CommandLoader {
 
     this.#unregister(current.id);
     this.#register(fresh, meta.filePath);
-    this.#byGroup.get(fresh.group)?.sort((a, b) => (a.meta?.name || a.label).localeCompare(b.meta?.name || b.label));
+    this.#byGroup.get(fresh.meta.category)?.sort((a, b) => a.meta.name.localeCompare(b.meta.name));
     return { ok: true, command: fresh };
   }
 
@@ -381,7 +383,7 @@ export class CommandLoader {
 
     const byId = this.#byId.get(candidate.id) || null;
     const aliasOwners = new Set();
-    for (const alias of candidate.aliases) {
+    for (const alias of candidate.meta.cmd) {
       const taken = this.#byAlias.get(alias);
       if (taken) aliasOwners.add(taken);
     }
@@ -428,7 +430,7 @@ export class CommandLoader {
       };
     }
 
-    for (const alias of candidate.aliases) {
+    for (const alias of candidate.meta.cmd) {
       const taken = this.#byAlias.get(alias);
       if (taken && (!replacing || taken.id !== replacing.id)) {
         return { ok: false, error: `alias '${alias}' conflicts with '${taken.id}'.` };

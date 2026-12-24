@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
+import { tone } from "#hyomen/hibiki.js";
 
 const SKIP_CODE_DIRS = new Set(["node_modules", "kiroku", "data", "ichiji", "cache", ".git", "archive", ".stage"]);
 const SKIP_CODE_FILES = new Set([".env"]);
@@ -36,7 +37,7 @@ function toDosDateTime(dateInput) {
   return { dosDate, dosTime };
 }
 
-export function buildZipBuffer(entries) {
+function buildZipBuffer(entries) {
   const localParts = [];
   const centralParts = [];
   let offset = 0;
@@ -112,19 +113,6 @@ function makeSlug(raw) {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "") || "yuzuken";
-}
-
-function makeStamp(date = new Date()) {
-  const pad = (n) => String(n).padStart(2, "0");
-  return [
-    date.getFullYear(),
-    pad(date.getMonth() + 1),
-    pad(date.getDate()),
-    "-",
-    pad(date.getHours()),
-    pad(date.getMinutes()),
-    pad(date.getSeconds())
-  ].join("");
 }
 
 function isSkippedTemp(name) {
@@ -305,7 +293,7 @@ export class BackupAdapter {
 
     const buffer = buildZipBuffer(entries);
     await fs.mkdir(this.#backupsDir, { recursive: true });
-    const stamp = makeStamp();
+    const stamp = tone.stamp();
     let fileName = `${this.#slug}-${normalized}-${stamp}.zip`;
     let filePath = path.join(this.#backupsDir, fileName);
     let seq = 1;

@@ -3,21 +3,7 @@ function title(str) {
 }
 
 function pairs(entries = [], width = 9) {
-  return entries
-    .map(([k, v]) => `${String(k).padEnd(width, " ")} ${v}`)
-    .join("\n");
-}
-
-function list(items = [], sep = " · ") {
-  return items.filter(Boolean).join(sep);
-}
-
-function block(lines = []) {
-  return lines.filter((line) => line !== null && line !== undefined).join("\n");
-}
-
-function state(label, on) {
-  return `${on ? "On" : "Off"}${label ? ` · ${label}` : ""}`;
+  return entries.map(([k, v]) => `${String(k).padEnd(width, " ")} ${v}`).join("\n");
 }
 
 function bytes(value) {
@@ -28,13 +14,13 @@ function bytes(value) {
   return `${(n / 1024 ** 3).toFixed(2)} GB`;
 }
 
-function uptime(totalSec) {
+function uptime(totalSec, { full = false } = {}) {
   const s = Math.max(0, Math.floor(Number(totalSec) || 0));
   const d = Math.floor(s / 86400);
   const h = Math.floor((s % 86400) / 3600);
   const m = Math.floor((s % 3600) / 60);
   const rem = s % 60;
-  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (d > 0) return full ? `${d}d ${h}h ${m}m ${rem}s` : `${d}d ${h}h ${m}m`;
   if (h > 0) return `${h}h ${m}m ${rem}s`;
   if (m > 0) return `${m}m ${rem}s`;
   return `${rem}s`;
@@ -46,24 +32,23 @@ function bar(ratio, width = 8) {
   return `${"■".repeat(fill)}${"□".repeat(width - fill)} ${Math.round(clamped * 100)}%`;
 }
 
-function cleanMd(input) {
-  return String(input || "")
-    .replace(/\r\n/g, "\n")
-    .replace(/^#{1,6}\s+(.+)$/gm, "*$1*")
-    .replace(/\*\*(.+?)\*\*/g, "*$1*")
-    .replace(/__(.+?)__/g, "_$1_")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+function stamp(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return [
+    date.getFullYear(),
+    pad(date.getMonth() + 1),
+    pad(date.getDate()),
+    "-",
+    pad(date.getHours()),
+    pad(date.getMinutes()),
+    pad(date.getSeconds())
+  ].join("");
 }
 
-export const tone = {
-  title,
-  pairs,
-  list,
-  block,
-  state,
-  bytes,
-  uptime,
-  bar,
-  cleanMd
-};
+function stripFence(raw) {
+  const s = String(raw || "").trim();
+  const match = s.match(/^```[a-z0-9_-]*\s*\r?\n([\s\S]*?)\r?\n```$/i);
+  return match ? match[1] : s;
+}
+
+export const tone = { title, pairs, bytes, uptime, bar, stamp, stripFence };
