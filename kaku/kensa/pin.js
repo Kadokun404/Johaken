@@ -144,6 +144,7 @@ test("pin video sends video album with MEDIA_ALBUM association", async () => {
   const origFetch = globalThis.fetch;
   const jid = "120363000000000778@g.us";
 
+  const seenScopes = [];
   globalThis.fetch = async (url) => {
     const s = String(url);
     if (s === "https://www.pinterest.com/") {
@@ -153,6 +154,8 @@ test("pin video sends video album with MEDIA_ALBUM association", async () => {
       });
     }
     if (s.includes("BaseSearchResource")) {
+      const data = JSON.parse(new URL(s).searchParams.get("data"));
+      seenScopes.push(data.options.scope);
       return Response.json({
         resource_response: { data: { results: [videoPin(1), videoPin(2), videoPin(3)] }, bookmark: "-end-" }
       });
@@ -162,6 +165,7 @@ test("pin video sends video album with MEDIA_ALBUM association", async () => {
 
   try {
     const sock = await runPin(jid, ["video", "edit"]);
+    assert.deepEqual(seenScopes, ["videos"]);
     const album = sock.sent.find((x) => x.content?.album);
     const vids = sock.sent.filter((x) => x.content?.video);
     assert.deepEqual(album?.content?.album, { expectedImageCount: 0, expectedVideoCount: 3 });

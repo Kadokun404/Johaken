@@ -1,3 +1,9 @@
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const HEADERS = { "User-Agent": UA, Referer: "https://www.pinterest.com/" };
 const TARGET_PHOTOS = 20;
@@ -12,8 +18,11 @@ const pickVideo = (pin) => {
   const list = pin?.videos?.video_list || pin?.story_pin_data?.pages?.[0]?.blocks?.[0]?.video?.video_list;
   if (!list || typeof list !== "object") return "";
   const hit = Object.values(list)
-    .filter((v) => typeof v?.url === "string" && v.url.includes(".mp4"))
-    .sort((a, b) => (b.width || 0) - (a.width || 0))[0];
+    .filter((v) => typeof v?.url === "string" && /\.(?:mp4|m3u8)(?:$|\?)/i.test(v.url))
+    .sort((a, b) => {
+      const mp4Diff = Number(/\.mp4(?:$|\?)/i.test(b.url)) - Number(/\.mp4(?:$|\?)/i.test(a.url));
+      return mp4Diff || (b.width || 0) - (a.width || 0);
+    })[0];
   return hit?.url || "";
 };
 
@@ -52,11 +61,11 @@ async function getSession(force = false) {
   return session;
 }
 
-async function fetchPage(query, bookmark = "", retried = false) {
+async function fetchPage(query, { scope = "pins", bookmark = "" } = {}, retried = false) {
   const sess = await getSession(retried);
-  const sourceUrl = `/search/pins/?q=${encodeURIComponent(query)}&rs=typed`;
+  const sourceUrl = `/search/${scope}/?q=${encodeURIComponent(query)}&rs=typed`;
   const data = JSON.stringify({
-    options: { query, scope: "pins", page_size: 25, bookmarks: bookmark ? [bookmark] : [] },
+    options: { query, scope, page_size: 25, bookmarks: bookmark ? [bookmark] : [] },
     context: {}
   });
   const qs = new URLSearchParams({ source_url: sourceUrl, data });
@@ -77,7 +86,7 @@ async function fetchPage(query, bookmark = "", retried = false) {
 
   if (res.status === 403 && !retried) {
     session = null;
-    return fetchPage(query, bookmark, true);
+    return fetchPage(query, { scope, bookmark }, true);
   }
   if (!res.ok) throw new Error(`HTTP ${res.status} from Pinterest`);
 
@@ -90,7 +99,28 @@ async function fetchPage(query, bookmark = "", retried = false) {
   };
 }
 
+async function remuxHlsToMp4(url) {
+  const tmp = path.join(os.tmpdir(), `yzk-pin-${randomUUID()}.mp4`);
+  try {
+    await new Promise((resolve, reject) => {
+      execFile(
+        "ffmpeg",
+        ["-y", "-loglevel", "error", "-i", url, "-c", "copy", "-movflags", "+faststart", "-fs", "24M", tmp],
+        { timeout: 25_000 },
+        (err) => (err ? reject(err) : resolve())
+      );
+    });
+    const buffer = await fs.readFile(tmp);
+    return buffer.length ? buffer : null;
+  } catch {
+    return null;
+  } finally {
+    await fs.rm(tmp, { force: true }).catch(() => {});
+  }
+}
+
 async function downloadOne(url) {
+  if (/\.m3u8(?:$|\?)/i.test(url)) return remuxHlsToMp4(url);
   const res = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(12_000) }).catch(() => null);
   if (!res?.ok) return null;
   const buffer = Buffer.from(await res.arrayBuffer());
@@ -109,12 +139,14 @@ function getState(key) {
 
 async function collectMedia(state, query, isVideo, need) {
   const media = [];
+  const scope = isVideo ? "videos" : "pins";
+  const concurrency = isVideo ? 2 : DL_CONCURRENCY;
   let fetches = 0;
 
   while (media.length < need) {
     while (state.queue.length < need - media.length && !state.exhausted && fetches < 3) {
       fetches++;
-      const page = await fetchPage(query, state.bookmark);
+      const page = await fetchPage(query, { scope, bookmark: state.bookmark });
       for (const pin of page.results) {
         const url = isVideo ? pickVideo(pin) : pickImage(pin);
         if (url && !state.seen.has(url) && !state.queue.includes(url)) {
@@ -126,7 +158,7 @@ async function collectMedia(state, query, isVideo, need) {
     }
 
     if (!state.queue.length) break;
-    const chunk = state.queue.splice(0, Math.min(DL_CONCURRENCY, need - media.length));
+    const chunk = state.queue.splice(0, Math.min(concurrency, need - media.length));
     for (const url of chunk) state.seen.add(url);
     const bufs = await Promise.all(chunk.map(downloadOne));
     for (const buf of bufs) {
