@@ -98,4 +98,4 @@ npm run smoke
 npm test
 ```
 
-> note: full youtube video download and `g vn` voice notes require `ffmpeg` (plus `yt-dlp` for video). ai works out of the box via keyless gemini web sessions; `GEMINI_API_KEY` or `AI_API_KEY` in `.env` are optional overrides.
+> note: `g vn` voice notes require `ffmpeg`. `.play`/`.ytv` use pure `fetch` directly to `youtube.com` with optional `YT_COOKIES_FILE` in `.env` (for datacenter IPs hit by YouTube bot checks). ai works out of the box via keyless gemini web sessions; `GEMINI_API_KEY` or `AI_API_KEY` in `.env` are optional overrides.
