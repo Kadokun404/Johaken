@@ -164,7 +164,7 @@ test("parseYoutubeCookies builds Cookie and SAPISIDHASH headers from Netscape co
   assert.equal(headers.Origin, "https://www.youtube.com");
 });
 
-test("play uses 3-layer cache (cold youtube.com -> instant WA relay -> disk after restart) and reports LOGIN_REQUIRED cleanly", async () => {
+test("play uses 3-layer cache (cold youtubei.googleapis.com -> instant WA relay -> disk after restart) and reports LOGIN_REQUIRED cleanly", async () => {
   const origFetch = globalThis.fetch;
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yzk-yt-e2e-"));
   const cookiesPath = path.join(tmp, "cookies.txt");
@@ -206,8 +206,19 @@ test("play uses 3-layer cache (cold youtube.com -> instant WA relay -> disk afte
         }
       });
     }
-    if (s.includes("youtube.com/youtubei/v1/player")) {
-      playerAuth = new Headers(init.headers).get("authorization") || "";
+    if (s.includes("youtubei.googleapis.com/youtubei/v1/visitor_id")) {
+      return Response.json({ responseContext: { visitorData: "CgTestVisitorData" } });
+    }
+    if (s.includes("youtubei.googleapis.com/youtubei/v1/player")) {
+      const headers = new Headers(init.headers);
+      const body = JSON.parse(String(init.body || "{}"));
+      playerAuth = headers.get("authorization") || "";
+      if (!blockPlayer) {
+        assert.equal(headers.get("x-youtube-client-name"), "101");
+        assert.equal(headers.get("x-youtube-client-version"), "1.02");
+        assert.equal(headers.get("x-goog-visitor-id"), "CgTestVisitorData");
+        assert.ok(body.cpn && body.cpn.length === 16);
+      }
       if (blockPlayer) {
         return Response.json({
           playabilityStatus: { status: "LOGIN_REQUIRED", reason: "Sign in to confirm you're not a bot" }
@@ -228,6 +239,7 @@ test("play uses 3-layer cache (cold youtube.com -> instant WA relay -> disk afte
       });
     }
     if (s.includes("googlevideo.com/videoplayback")) {
+      assert.match(s, /[?&]cpn=[A-Za-z0-9_-]{16}/);
       return new Response(audioBytes, { status: 200 });
     }
     throw new Error(`unexpected third-party fetch: ${s}`);
@@ -240,10 +252,10 @@ test("play uses 3-layer cache (cold youtube.com -> instant WA relay -> disk afte
       config: { media: { cacheTtlMs: 60_000, maxVideoBytes: 64 * 1024 * 1024 } }
     });
 
-    // 1. Cold run: searches youtube.com, fetches player with SAPISIDHASH, downloads, uploads once, relays audio
+    // 1. Cold run: searches youtube.com, fetches visitor_id + player with SAPISIDHASH, downloads with cpn, uploads once, relays audio
     const sock1 = makeSock();
     await runPlay(sock1, yt, "shape of my heart");
-    assert.equal(fetchCalls, 3);
+    assert.equal(fetchCalls, 4);
     assert.match(playerAuth, /^SAPISIDHASH /);
     assert.equal(sock1.uploads, 1);
     const firstAudioRelay = sock1.relayed.find((r) => r.message?.audioMessage);
@@ -279,6 +291,86 @@ test("play uses 3-layer cache (cold youtube.com -> instant WA relay -> disk afte
     await assert.rejects(
       () => yt.audio("dQw4w9WgXcQ", "blocked"),
       /youtube\.com blocked stream.*LOGIN_REQUIRED/
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("YoutubeAdapter downloads large audio in parallel &range= chunks, falls back on gvs 403, and reports all-403 clearly", async () => {
+  const origFetch = globalThis.fetch;
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yzk-yt-chunk-"));
+
+  const totalSize = 1_200_000;
+  const payload = Buffer.alloc(totalSize);
+  for (let i = 0; i < totalSize; i++) payload[i] = i % 251;
+
+  const rangesSeen = [];
+  let failClients = new Set(["VISIONOS"]);
+
+  globalThis.fetch = async (url, init = {}) => {
+    const s = String(url);
+    if (s.includes("youtubei.googleapis.com/youtubei/v1/visitor_id")) {
+      return Response.json({ responseContext: { visitorData: "CgTestVisitorData" } });
+    }
+    if (s.includes("youtubei.googleapis.com/youtubei/v1/player")) {
+      const body = JSON.parse(String(init.body || "{}"));
+      const clientName = body?.context?.client?.clientName || "UNKNOWN";
+      return Response.json({
+        playabilityStatus: { status: "OK" },
+        videoDetails: { title: "Chunked Track", lengthSeconds: "120" },
+        streamingData: {
+          adaptiveFormats: [
+            {
+              mimeType: 'audio/mp4; codecs="mp4a.40.2"',
+              bitrate: 128000,
+              contentLength: String(totalSize),
+              url: `https://rr1---sn-test.googlevideo.com/videoplayback?id=chunk&client=${clientName}`
+            }
+          ]
+        }
+      });
+    }
+    if (s.includes("googlevideo.com/videoplayback")) {
+      const parsed = new URL(s);
+      const client = parsed.searchParams.get("client");
+      const range = parsed.searchParams.get("range");
+      assert.ok(parsed.searchParams.get("cpn"));
+      assert.ok(range, "expected &range= parameter for chunked download");
+      rangesSeen.push(`${client}:${range}`);
+      if (failClients.has(client)) {
+        return new Response("", { status: 403 });
+      }
+      const [start, end] = range.split("-").map(Number);
+      return new Response(payload.subarray(start, end + 1), { status: 200 });
+    }
+    throw new Error(`unexpected fetch: ${s}`);
+  };
+
+  try {
+    const yt = new YoutubeAdapter({
+      cacheDir: tmp,
+      config: { media: { cacheTtlMs: 60_000, maxVideoBytes: 64 * 1024 * 1024 } }
+    });
+
+    // 1. VISIONOS fails fast with 403 on chunk 0, ANDROID_VR succeeds across 3 parallel/sequential range chunks
+    const res = await yt.audio("dQw4w9WgXcQ", "Chunked Track");
+    assert.equal(res.cached, false);
+    assert.equal(res.buffer.length, totalSize);
+    assert.equal(Buffer.compare(res.buffer, payload), 0);
+    assert.deepEqual(rangesSeen, [
+      "VISIONOS:0-524287",
+      "ANDROID_VR:0-524287",
+      "ANDROID_VR:524288-1048575",
+      "ANDROID_VR:1048576-1199999"
+    ]);
+
+    // 2. When every client gets googlevideo.com 403 after player OK, throw explicit datacenter IP message
+    failClients = new Set(["VISIONOS", "ANDROID_VR", "IOS"]);
+    await assert.rejects(
+      () => yt.audio("u5CVsCnxyXg", "Blocked Video"),
+      /youtube\.com player OK, but googlevideo\.com returned HTTP 403/
     );
   } finally {
     globalThis.fetch = origFetch;

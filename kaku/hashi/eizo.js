@@ -5,16 +5,36 @@ import { tone } from "#hyomen/hibiki.js";
 
 const YT_ID_RE = /(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i;
 const SEARCH_URL = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false";
-const PLAYER_URL = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
+const VISITOR_URL = "https://youtubei.googleapis.com/youtubei/v1/visitor_id?prettyPrint=false";
+const PLAYER_URL = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false";
 const WEB_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-const PLAYER_CLIENTS = Object.freeze([
-  {
+const PLAYER_CLIENTS = Object.freeze({
+  VISIONOS: {
+    id: "101",
+    name: "VISIONOS",
+    ver: "1.02",
+    ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+    ctx: {
+      clientName: "VISIONOS",
+      clientVersion: "1.02",
+      deviceMake: "Apple",
+      deviceModel: "RealityDevice17,1",
+      osName: "visionOS",
+      osVersion: "26.5.23O471",
+      hl: "en",
+      gl: "US"
+    }
+  },
+  ANDROID_VR: {
+    id: "28",
     name: "ANDROID_VR",
+    ver: "1.65.10",
+    ua: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
     ctx: {
       clientName: "ANDROID_VR",
-      clientVersion: "1.60.19",
+      clientVersion: "1.65.10",
       androidSdkVersion: 32,
       osName: "Android",
       osVersion: "12L",
@@ -22,38 +42,32 @@ const PLAYER_CLIENTS = Object.freeze([
       deviceModel: "Quest 3",
       hl: "en",
       gl: "US"
-    },
-    ua: "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+    }
   },
-  {
+  IOS: {
+    id: "5",
     name: "IOS",
+    ver: "20.11.6",
+    ua: "com.google.ios.youtube/20.11.6 (iPhone10,4; U; CPU iOS 16_7_7 like Mac OS X)",
     ctx: {
       clientName: "IOS",
-      clientVersion: "20.10.4",
+      clientVersion: "20.11.6",
       deviceMake: "Apple",
-      deviceModel: "iPhone16,2",
-      osName: "iPhone",
-      osVersion: "18.3.2.22D82",
+      deviceModel: "iPhone10,4",
+      osName: "iOS",
+      osVersion: "16.7.7.20H330",
       hl: "en",
       gl: "US"
-    },
-    ua: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
-  },
-  {
-    name: "ANDROID",
-    ctx: {
-      clientName: "ANDROID",
-      clientVersion: "20.10.38",
-      androidSdkVersion: 34,
-      osName: "Android",
-      osVersion: "14",
-      hl: "en",
-      gl: "US"
-    },
-    ua: "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
+    }
   }
-]);
+});
 
+const AUDIO_CLIENT_ORDER = Object.freeze([PLAYER_CLIENTS.VISIONOS, PLAYER_CLIENTS.ANDROID_VR, PLAYER_CLIENTS.IOS]);
+const VIDEO_CLIENT_ORDER = Object.freeze([PLAYER_CLIENTS.ANDROID_VR, PLAYER_CLIENTS.VISIONOS, PLAYER_CLIENTS.IOS]);
+
+const VISITOR_TTL_MS = 6 * 60 * 60 * 1000;
+const CHUNK_BYTES = 512 * 1024;
+const CHUNK_CONCURRENCY = 4;
 const SEARCH_TTL_MS = 30 * 60 * 1000;
 const MAX_SEARCH_CACHE = 80;
 const MAX_DISK_FILES = 30;
@@ -62,6 +76,7 @@ const AUDIO_EXTS = [
   ["mp3", "audio/mpeg"],
   ["webm", "audio/webm"]
 ];
+const visitorCache = new Map();
 
 function normKey(q) {
   return String(q || "").trim().toLowerCase().replace(/\s+/g, " ");
@@ -177,7 +192,7 @@ async function searchYoutubeDirect(query, limit = 5, authHeaders = {}) {
     },
     body: JSON.stringify({
       context: {
-        client: { clientName: "WEB", clientVersion: "2.20250501.00.00", hl: "en", gl: "US" }
+        client: { clientName: "WEB", clientVersion: "2.20260623.01.00", hl: "en", gl: "US" }
       },
       query: String(query || "").trim(),
       params: "EgIQAQ%3D%3D"
@@ -237,6 +252,116 @@ async function fetchOembed(videoId) {
   };
 }
 
+function makeCpn() {
+  return crypto.randomBytes(12).toString("base64url").slice(0, 16);
+}
+
+async function getVisitorData(client) {
+  const cached = visitorCache.get(client.name);
+  if (cached && Date.now() - cached.at < VISITOR_TTL_MS) {
+    return cached.value;
+  }
+  try {
+    const res = await fetch(VISITOR_URL, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "user-agent": client.ua,
+        "x-youtube-client-name": client.id,
+        "x-youtube-client-version": client.ver
+      },
+      body: JSON.stringify({ context: { client: client.ctx } }),
+      signal: AbortSignal.timeout(5_000)
+    });
+    if (!res.ok) return "";
+    const json = await res.json();
+    const value = String(json?.responseContext?.visitorData || "").trim();
+    if (value) visitorCache.set(client.name, { value, at: Date.now() });
+    return value;
+  } catch {
+    return "";
+  }
+}
+
+function appendParam(url, key, value) {
+  const sep = url.includes("?") ? "&" : "?";
+  return `${url}${sep}${key}=${encodeURIComponent(value)}`;
+}
+
+async function downloadStream(rawUrl, { ua, contentLength = 0, maxBytes = 64 * 1024 * 1024, cpn = "" } = {}) {
+  const streamUrl = cpn && !/[?&]cpn=/.test(rawUrl) ? appendParam(rawUrl, "cpn", cpn) : rawUrl;
+  if (contentLength > 0 && contentLength > maxBytes) {
+    throw new Error(`stream too large (${tone.bytes(contentLength)} > ${tone.bytes(maxBytes)}).`);
+  }
+
+  if (contentLength > CHUNK_BYTES) {
+    const r0 = await fetch(appendParam(streamUrl, "range", `0-${CHUNK_BYTES - 1}`), {
+      headers: { "user-agent": ua },
+      signal: AbortSignal.timeout(15_000)
+    });
+    if (!r0.ok) return { ok: false, status: r0.status };
+    const first = Buffer.from(await r0.arrayBuffer());
+    if (!first.length) return { ok: false, status: r0.status };
+    if (first.length >= contentLength) {
+      if (first.length > maxBytes) {
+        throw new Error(`stream too large (${tone.bytes(first.length)} > ${tone.bytes(maxBytes)}).`);
+      }
+      return { ok: true, buf: first };
+    }
+
+    const ranges = [];
+    for (let start = first.length; start < contentLength; start += CHUNK_BYTES) {
+      ranges.push([start, Math.min(contentLength - 1, start + CHUNK_BYTES - 1)]);
+    }
+
+    const parts = new Array(ranges.length);
+    let nextIdx = 0;
+    let failed = null;
+    const worker = async () => {
+      while (!failed && nextIdx < ranges.length) {
+        const idx = nextIdx++;
+        const [s, e] = ranges[idx];
+        const r = await fetch(appendParam(streamUrl, "range", `${s}-${e}`), {
+          headers: { "user-agent": ua },
+          signal: AbortSignal.timeout(20_000)
+        });
+        if (!r.ok) {
+          failed = { ok: false, status: r.status };
+          return;
+        }
+        const chunkBuf = Buffer.from(await r.arrayBuffer());
+        if (!chunkBuf.length) {
+          failed = { ok: false, status: r.status };
+          return;
+        }
+        parts[idx] = chunkBuf;
+      }
+    };
+
+    const workers = Array.from({ length: Math.min(CHUNK_CONCURRENCY, ranges.length) }, worker);
+    await Promise.all(workers);
+    if (failed) return failed;
+
+    const buf = Buffer.concat([first, ...parts]);
+    if (buf.length > maxBytes) {
+      throw new Error(`stream too large (${tone.bytes(buf.length)} > ${tone.bytes(maxBytes)}).`);
+    }
+    return { ok: true, buf };
+  }
+
+  const dl = await fetch(streamUrl, {
+    headers: { "user-agent": ua },
+    signal: AbortSignal.timeout(25_000)
+  });
+  if (!dl.ok) return { ok: false, status: dl.status };
+  const buf = Buffer.from(await dl.arrayBuffer());
+  if (!buf.length) return { ok: false, status: dl.status };
+  if (buf.length > maxBytes) {
+    throw new Error(`stream too large (${tone.bytes(buf.length)} > ${tone.bytes(maxBytes)}).`);
+  }
+  return { ok: true, buf };
+}
+
 function pickAudioFormat(adaptive = []) {
   const direct = adaptive.filter((f) => typeof f?.url === "string" && f.mimeType?.startsWith("audio/"));
   if (!direct.length) return null;
@@ -249,7 +374,8 @@ function pickAudioFormat(adaptive = []) {
   return {
     url: chosen.url,
     mimetype: isMp4 ? "audio/mp4" : "audio/webm",
-    ext: isMp4 ? "m4a" : "webm"
+    ext: isMp4 ? "m4a" : "webm",
+    contentLength: Number(chosen.contentLength) || 0
   };
 }
 
@@ -262,16 +388,27 @@ function pickVideoFormat(formats = [], maxBytes = 64 * 1024 * 1024) {
   );
   if (!direct.length) return null;
   direct.sort((a, b) => (b.height || 0) - (a.height || 0) || (b.bitrate || 0) - (a.bitrate || 0));
-  return { url: direct[0].url, mimetype: "video/mp4", ext: "mp4" };
+  const chosen = direct[0];
+  return {
+    url: chosen.url,
+    mimetype: "video/mp4",
+    ext: "mp4",
+    contentLength: Number(chosen.contentLength) || 0
+  };
 }
 
 async function fetchYoutubeStream(
   videoId,
   { wantVideo = false, maxBytes = 64 * 1024 * 1024, authHeaders = {} } = {}
 ) {
+  const clients = wantVideo ? VIDEO_CLIENT_ORDER : AUDIO_CLIENT_ORDER;
   let lastReason = "no playable stream returned";
+  let sawPlayerOk = false;
+  let sawGvs403 = false;
 
-  for (const client of PLAYER_CLIENTS) {
+  for (const client of clients) {
+    const visitorData = await getVisitorData(client);
+    const cpn = makeCpn();
     let json = null;
     try {
       const res = await fetch(PLAYER_URL, {
@@ -279,11 +416,15 @@ async function fetchYoutubeStream(
         headers: {
           "content-type": "application/json",
           "user-agent": client.ua,
+          "x-youtube-client-name": client.id,
+          "x-youtube-client-version": client.ver,
+          ...(visitorData ? { "x-goog-visitor-id": visitorData } : {}),
           ...authHeaders
         },
         body: JSON.stringify({
-          context: { client: client.ctx },
+          context: { client: { ...client.ctx, ...(visitorData ? { visitorData } : {}) } },
           videoId,
+          cpn,
           contentCheckOk: true,
           racyCheckOk: true
         }),
@@ -305,6 +446,7 @@ async function fetchYoutubeStream(
       lastReason = `${status || "ERROR"}: ${reason}`;
       continue;
     }
+    sawPlayerOk = true;
 
     const chosen = wantVideo
       ? pickVideoFormat(json?.streamingData?.formats, maxBytes)
@@ -314,25 +456,20 @@ async function fetchYoutubeStream(
       continue;
     }
 
-    const dl = await fetch(chosen.url, {
-      headers: { "user-agent": client.ua },
-      signal: AbortSignal.timeout(25_000)
+    const dl = await downloadStream(chosen.url, {
+      ua: client.ua,
+      contentLength: chosen.contentLength,
+      maxBytes,
+      cpn
     });
     if (!dl.ok) {
+      if (dl.status === 403) sawGvs403 = true;
       lastReason = `stream HTTP ${dl.status}`;
       continue;
     }
-    const buf = Buffer.from(await dl.arrayBuffer());
-    if (!buf.length) {
-      lastReason = "empty stream buffer";
-      continue;
-    }
-    if (buf.length > maxBytes) {
-      throw new Error(`stream too large (${tone.bytes(buf.length)} > ${tone.bytes(maxBytes)}).`);
-    }
 
     return {
-      buf,
+      buf: dl.buf,
       mimetype: chosen.mimetype,
       ext: chosen.ext,
       download_url: chosen.url,
@@ -342,9 +479,12 @@ async function fetchYoutubeStream(
     };
   }
 
-  throw new Error(
-    `youtube.com blocked stream (${lastReason}). Set YT_COOKIES_FILE or run on a non-datacenter IP.`
-  );
+  if (sawPlayerOk && sawGvs403) {
+    throw new Error(
+      "youtube.com player OK, but googlevideo.com returned HTTP 403 (datacenter IP blocked for this video)."
+    );
+  }
+  throw new Error(`youtube.com blocked stream (${lastReason}).`);
 }
 
 export async function scrapeYtAudio(videoId, title = "audio", opts = {}) {
