@@ -410,6 +410,19 @@ function buildAiMemoryStore(store) {
     history(userId) {
       return [...(store.get()[userId] || [])];
     },
+    getSession(userId) {
+      return String(store.get().__sessions?.[userId] || "");
+    },
+    hasSession(userId) {
+      return Boolean(store.get().__sessions?.[userId]);
+    },
+    async setSession(userId, token) {
+      await store.update((d) => {
+        if (!d.__sessions || typeof d.__sessions !== "object") d.__sessions = {};
+        if (token) d.__sessions[userId] = String(token);
+        else delete d.__sessions[userId];
+      });
+    },
     async append(userId, prompt, answer, maxTurns = 20) {
       await store.update((d) => {
         const list = Array.isArray(d[userId]) ? d[userId] : [];
@@ -419,9 +432,16 @@ function buildAiMemoryStore(store) {
       });
     },
     async clear(userId) {
+      let had = false;
       await store.update((d) => {
+        if (Array.isArray(d[userId]) && d[userId].length > 0) had = true;
+        if (d.__sessions?.[userId]) had = true;
         delete d[userId];
+        if (d.__sessions && typeof d.__sessions === "object") {
+          delete d.__sessions[userId];
+        }
       });
+      return had;
     },
     exportData(userId) {
       return {

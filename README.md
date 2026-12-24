@@ -50,7 +50,7 @@ switch at runtime with `.style mode <footer|card|plain>` (owner only):
 | `base` | `base.memory` | `memory`, `ram` | node.js heap, rss, and host ram usage |
 | `base` | `base.os` | `os`, `spec`, `host` | host os, cpu, memory, and disk specs |
 | `base` | `base.meta` | `info`, `whoami`, `roominfo` | sender or group details |
-| `intel` | `intel.ask` | `ai`, `ask`, `chat` | gemini rest / openai-compatible chat |
+| `intel` | `intel.ask` | `ai`, `ask`, `chat`, `g`, `gemini` | keyless gemini web sessions, `vn` voice note, `--rich`, `-e`/`-r` export/import, `reset` |
 | `media` | `media.yt` | `play`, `yt`, `ytv` | youtube search & audio/video fetch |
 | `media` | `media.track` | `music`, `spotify`, `sp` | deezer, itunes, spotify oembed |
 | `media` | `media.webp` | `sticker`, `s`, `toimg` | png/image ↔ 512×512 webp sticker |
@@ -95,4 +95,4 @@ npm run smoke
 npm test
 ```
 
-> note: full youtube video download requires `yt-dlp` and `ffmpeg`. ai requires `GEMINI_API_KEY` or `AI_API_KEY` in `.env`.
+> note: full youtube video download and `g vn` voice notes require `ffmpeg` (plus `yt-dlp` for video). ai works out of the box via keyless gemini web sessions; `GEMINI_API_KEY` or `AI_API_KEY` in `.env` are optional overrides.
