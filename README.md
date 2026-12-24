@@ -54,6 +54,7 @@ switch at runtime with `.style mode <footer|card|plain>` (owner only):
 | `media` | `media.yt` | `play`, `yt`, `ytv` | youtube search & audio/video fetch |
 | `media` | `media.track` | `music`, `spotify`, `sp` | deezer, itunes, spotify oembed |
 | `media` | `media.webp` | `sticker`, `s`, `toimg` | png/image ↔ 512×512 webp sticker |
+| `media` | `media.cat` | `cat`, `readfile`, `viewdoc` | preview code/text with Copy button or resend docs/media natively |
 | `room` | `room.join` | `join` | join via invite link + approval tracker |
 | `room` | `room.greet` | `welcome`, `greet` | join/leave templates |
 | `room` | `room.nolink` | `antilink`, `nolink` | delete default, optional 3-strike auto-kick / kick / warn |
