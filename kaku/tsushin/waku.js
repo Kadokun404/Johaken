@@ -151,6 +151,27 @@ export function createFrame({ rawMessage, sock, runtime, roomMeta = null }) {
       return sock.sendMessage(jid, { document, fileName, mimetype, caption }, { quoted: rawMessage });
     },
 
+    async sendAlbum(items = [], opts = {}) {
+      const list = Array.isArray(items) ? items.filter(Boolean) : [];
+      if (!list.length) return { parent: null, count: 0 };
+      const sendOpts = opts.quoted === false ? {} : { quoted: rawMessage, ...opts };
+      if (list.length === 1) {
+        const parent = await sock.sendMessage(jid, list[0], sendOpts);
+        return { parent, count: 1 };
+      }
+      const expectedImageCount = list.filter((i) => i.image).length;
+      const expectedVideoCount = list.filter((i) => i.video).length;
+      const parent = await sock.sendMessage(
+        jid,
+        { album: { expectedImageCount, expectedVideoCount } },
+        sendOpts
+      );
+      for (const item of list) {
+        await sock.sendMessage(jid, { ...item, association: { type: "MEDIA_ALBUM", parent } });
+      }
+      return { parent, count: list.length };
+    },
+
     sheet() {
       return new SheetBuilder(sock, jid, rawMessage);
     },

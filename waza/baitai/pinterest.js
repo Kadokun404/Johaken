@@ -1,0 +1,157 @@
+const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const HEADERS = { "User-Agent": UA, Referer: "https://www.pinterest.com/" };
+const TARGET_PHOTOS = 20;
+const TARGET_VIDEOS = 3;
+const MAX_CACHE_KEYS = 40;
+const DL_CONCURRENCY = 5;
+const history = new Map();
+
+const pickVideo = (pin) => {
+  const list = pin?.videos?.video_list || pin?.story_pin_data?.pages?.[0]?.blocks?.[0]?.video?.video_list;
+  if (!list || typeof list !== "object") return "";
+  const hit = Object.values(list)
+    .filter((v) => typeof v?.url === "string" && v.url.includes(".mp4"))
+    .sort((a, b) => (b.width || 0) - (a.width || 0))[0];
+  return hit?.url || "";
+};
+
+const pickImage = (pin) =>
+  pin?.images?.orig?.url ||
+  Object.values(pin?.images || {})
+    .filter((i) => typeof i?.url === "string")
+    .sort((a, b) => (b.width || 0) - (a.width || 0))[0]?.url ||
+  pin?.image_large_url ||
+  "";
+
+async function fetchPage(query, bookmark = "") {
+  const data = JSON.stringify({
+    options: { query, scope: "pins", page_size: 50, bookmarks: bookmark ? [bookmark] : [] },
+    context: {}
+  });
+  const qs = new URLSearchParams({ source_url: `/search/pins/?q=${encodeURIComponent(query)}&rs=typed`, data });
+  const res = await fetch(`https://www.pinterest.com/resource/BaseSearchResource/get/?${qs}`, {
+    headers: { ...HEADERS, Accept: "application/json", "X-Requested-With": "XMLHttpRequest" },
+    signal: AbortSignal.timeout(12_000)
+  }).catch(() => null);
+
+  if (res?.ok) {
+    const json = await res.json().catch(() => null);
+    const results = json?.resource_response?.data?.results;
+    if (Array.isArray(results) && results.length) {
+      const bm = json?.resource_response?.bookmark;
+      return { results, bookmark: bm && bm !== "-end-" ? String(bm) : "", htmlFallback: false };
+    }
+  }
+  if (bookmark) return { results: [], bookmark: "", htmlFallback: false };
+
+  const htmlRes = await fetch(`https://www.pinterest.com/search/pins/?q=${encodeURIComponent(query)}`, {
+    headers: { ...HEADERS, Accept: "text/html" },
+    signal: AbortSignal.timeout(12_000)
+  });
+  if (!htmlRes.ok) throw new Error(`HTTP ${htmlRes.status} from Pinterest`);
+  const html = await htmlRes.text();
+  const urls = [...new Set(html.match(/https:\/\/i\.pinimg\.com\/originals\/[a-zA-Z0-9/_-]+\.(?:jpg|jpeg|png|webp)/gi) || [])];
+  return { results: urls.map((url) => ({ images: { orig: { url } } })), bookmark: "", htmlFallback: true };
+}
+
+async function downloadOne(url) {
+  const res = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(12_000) }).catch(() => null);
+  if (!res?.ok) return null;
+  const buffer = Buffer.from(await res.arrayBuffer());
+  return buffer.length ? buffer : null;
+}
+
+function getState(key) {
+  let state = history.get(key);
+  if (!state) {
+    if (history.size >= MAX_CACHE_KEYS) history.delete(history.keys().next().value);
+    state = { seen: new Set(), queue: [], bookmark: "", exhausted: false };
+    history.set(key, state);
+  }
+  return state;
+}
+
+async function collectMedia(state, query, isVideo, need) {
+  const media = [];
+  let fetches = 0;
+
+  while (media.length < need) {
+    while (state.queue.length < need - media.length && !state.exhausted && fetches < 3) {
+      fetches++;
+      const page = await fetchPage(query, state.bookmark);
+      for (const pin of page.results) {
+        const url = isVideo ? pickVideo(pin) : pickImage(pin);
+        if (url && !state.seen.has(url) && !state.queue.includes(url)) {
+          state.queue.push(url);
+        }
+      }
+      state.bookmark = page.bookmark;
+      if (page.htmlFallback || !page.bookmark) state.exhausted = true;
+    }
+
+    if (!state.queue.length) break;
+    const chunk = state.queue.splice(0, Math.min(DL_CONCURRENCY, need - media.length));
+    for (const url of chunk) state.seen.add(url);
+    const bufs = await Promise.all(chunk.map(downloadOne));
+    for (const buf of bufs) {
+      if (buf && media.length < need) media.push(buf);
+    }
+  }
+  return media;
+}
+
+const yuzuken = async (frame) => {
+  const p = frame.prefix || ".";
+  const first = String(frame.args[0] || "").toLowerCase();
+  const isVideo = first === "video" || first === "vid" || first === "-v";
+  const stripFirst = isVideo || first === "foto" || first === "img" || first === "image" || first === "-i" || first === "mix" || first === "all";
+  const query = (stripFirst ? frame.args.slice(1) : frame.args).join(" ").trim();
+  if (!query) return frame.note(`Usage: ${p}pin <query> · ${p}pin video <query>`);
+
+  const mode = isVideo ? "video" : "photo";
+  const key = `${frame.jid}:${mode}:${query.toLowerCase()}`;
+  const state = getState(key);
+
+  await frame.react("🔍").catch(() => {});
+  try {
+    const buffers = await collectMedia(state, query, isVideo, isVideo ? TARGET_VIDEOS : TARGET_PHOTOS);
+    if (!buffers.length) {
+      await frame.react("❌").catch(() => {});
+      if (state.seen.size > 0) {
+        history.delete(key);
+        return frame.note(`No more new results for "${query}". Run again to start over.`);
+      }
+      return frame.note(`No results found for "${query}".`);
+    }
+
+    const caption = `Pinterest · ${query} (${buffers.length})`;
+    const items = buffers.map((buf, i) => ({
+      [isVideo ? "video" : "image"]: buf,
+      mimetype: isVideo ? "video/mp4" : "image/jpeg",
+      ...(i === 0 ? { caption } : {})
+    }));
+    await frame.sendAlbum(items);
+    await frame.react("✅").catch(() => {});
+  } catch (err) {
+    await frame.react("❌").catch(() => {});
+    return frame.err(`Pinterest search failed: ${err?.message || err}`);
+  }
+};
+
+yuzuken.menu = true;
+yuzuken.meta = {
+  id: "media.pin",
+  name: "Pinterest",
+  cmd: ["pin", "psearch", "pinsearch", "pfind"],
+  desc: "Send 20 HD Pinterest photos as an album without repeating previous results",
+  category: "media",
+  usage: "{p}pin [video] <query>",
+  guide: [
+    ["{p}pin <query>", "Send 20 HD photos as one album (repeat same query for the next 20)"],
+    ["{p}pin video <query>", "Send up to 3 Pinterest videos as an album"]
+  ],
+  examples: ["{p}pin minimal wallpaper", "{p}pin video anime edit"]
+};
+yuzuken.policy = { cooldownMs: 3000 };
+
+export default yuzuken;
