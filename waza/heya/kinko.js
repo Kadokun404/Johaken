@@ -99,13 +99,25 @@ yuzuken.meta = {
   desc: "Auto-delete group links with optional 3-strike auto-kick",
   category: "room",
   usage: "{p}antilink <on|off|status|action delete|strike|kick|warn|max <1-10>|reset [@user]|scope wa|all>",
+  guide: [
+    ["{p}antilink status", "Check current state, action, scope, and warnings"],
+    ["{p}antilink on / off", "Turn link protection on or off"],
+    ["{p}antilink action delete", "Delete the link message only"],
+    ["{p}antilink action strike", "Delete link and auto-kick after max strikes (default 3x)"],
+    ["{p}antilink action kick", "Delete link and kick sender immediately"],
+    ["{p}antilink action warn", "Keep message and send warning only"],
+    ["{p}antilink max <1-10>", "Set strike limit for strike mode"],
+    ["{p}antilink scope wa / all", "Block WhatsApp invites only (wa) or all URLs (all)"],
+    ["{p}antilink reset [@user]", "Clear strikes for one member or everyone"]
+  ],
   examples: [
     "{p}antilink on",
-    "{p}antilink action delete",
     "{p}antilink action strike",
     "{p}antilink max 3",
+    "{p}antilink scope all",
     "{p}antilink reset"
-  ]
+  ],
+  tip: "Bot must be a group admin to delete messages or kick members."
 };
 yuzuken.policy = { groupOnly: true, adminOnly: true };
 

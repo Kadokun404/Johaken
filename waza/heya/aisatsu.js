@@ -38,7 +38,18 @@ yuzuken.meta = {
   desc: "Configure welcome and goodbye templates",
   category: "room",
   usage: "{p}greet <on | off | status | setjoin <text> | setleave <text>>",
-  examples: ["{p}greet on", "{p}greet setjoin Welcome @{user} to {room}"]
+  guide: [
+    ["{p}welcome status", "Check current greeting state and templates"],
+    ["{p}welcome on / off", "Enable or disable welcome and goodbye messages"],
+    ["{p}welcome setjoin <text>", "Set custom welcome message template"],
+    ["{p}welcome setleave <text>", "Set custom goodbye message template"]
+  ],
+  examples: [
+    "{p}welcome on",
+    "{p}welcome setjoin Welcome @{user} to {room}",
+    "{p}welcome setleave Bye @{user}"
+  ],
+  tip: "Template vars: {user}, {room}, {count}, {bot}."
 };
 yuzuken.policy = { groupOnly: true, adminOnly: true };
 

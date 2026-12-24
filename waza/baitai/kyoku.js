@@ -47,6 +47,10 @@ yuzuken.meta = {
   desc: "Lookup tracks via Deezer, iTunes, or Spotify oEmbed",
   category: "media",
   usage: "{p}music <query | spotify url>",
+  guide: [
+    ["{p}music <song title>", "Find track info and audio preview"],
+    ["{p}spotify <track url>", "Lookup a Spotify track link"]
+  ],
   examples: ["{p}music night changes", "{p}spotify https://open.spotify.com/track/..."]
 };
 yuzuken.policy = { cooldownMs: 3000 };

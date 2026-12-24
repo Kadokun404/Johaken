@@ -103,12 +103,25 @@ export function normalizeCommand(exported, filePath = "") {
   const usage = String(metaRaw.usage ?? exported.usage ?? "").trim();
   const rawExamples = metaRaw.examples ?? exported.examples;
   const examples = Object.freeze(Array.isArray(rawExamples) ? rawExamples.map(String) : []);
+  const rawGuide = metaRaw.guide ?? exported.guide;
+  const guide = Object.freeze(
+    Array.isArray(rawGuide)
+      ? rawGuide
+          .filter((entry) => Array.isArray(entry) && entry.length >= 2)
+          .map(([syntax, detail]) => [String(syntax || "").trim(), String(detail || "").trim()])
+          .filter(([syntax, detail]) => syntax && detail)
+          .map(([syntax, detail]) => Object.freeze([syntax, detail]))
+      : []
+  );
+  const tip = String(metaRaw.tip ?? exported.tip ?? "").trim();
   const version = String(metaRaw.version || exported.version || "1.0.0").trim();
 
   return Object.freeze({
     id,
     usage,
     examples,
+    guide,
+    tip,
     version,
     menu,
     meta: Object.freeze({ name, cmd, desc, category }),

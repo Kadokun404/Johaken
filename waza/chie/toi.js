@@ -178,12 +178,21 @@ yuzuken.meta = {
   desc: "Multi-turn Gemini AI with voice note, session export/import, and rich view",
   category: "intel",
   usage: "{p}g <prompt | vn <prompt> | --rich <prompt> | -e [name] | -r | reset>",
+  guide: [
+    ["{p}g <question>", "Ask Gemini with multi-turn session memory"],
+    ["{p}g vn <question>", "Reply with text plus an anime voice note"],
+    ["{p}g --rich <question>", "Send answer using rich thoughts layout"],
+    ["{p}g -e [name]", "Export your current session as a JSON file"],
+    ["{p}g -r", "Reply to an exported session JSON file to import it"],
+    ["{p}g reset", "Clear your session and start fresh"]
+  ],
   examples: [
     "{p}g explain closures briefly",
     "{p}g vn hello there",
     "{p}g -e work",
     "{p}g reset"
-  ]
+  ],
+  tip: "You can also reply to a text message with {p}g or {p}g vn."
 };
 yuzuken.policy = { cooldownMs: 2500 };
 

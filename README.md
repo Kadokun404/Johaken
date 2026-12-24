@@ -44,7 +44,7 @@ switch at runtime with `.style mode <footer|card|plain>` (owner only):
 
 | category | id | aliases | note |
 | :--- | :--- | :--- | :--- |
-| `base` | `base.menu` | `menu`, `help`, `m`, `guide` | browse groups, `guide`, `all`, or `-t` plain |
+| `base` | `base.menu` | `menu`, `help`, `m`, `guide` | browse groups, `.guide [group \| cmd \| all]`, `all`, or `-t` plain |
 | `base` | `base.ping` | `ping`, `status`, `sys`, `mem` | latency, uptime, heap, host ram |
 | `base` | `base.runtime` | `runtime`, `uptime`, `rt` | bot uptime, host uptime, and runtime environment |
 | `base` | `base.memory` | `memory`, `ram`, `rss` | node.js heap, rss, and host ram usage |

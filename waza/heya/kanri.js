@@ -58,7 +58,15 @@ yuzuken.meta = {
   desc: "Open/close group, mention members, and manage roles",
   category: "room",
   usage: "{p}room open|close · {p}hidetag <text> · {p}tagall · {p}kick/promote/demote @user",
-  examples: ["{p}room close", "{p}hidetag update tonight", "{p}kick @user"]
+  guide: [
+    ["{p}room open / close", "Allow everyone or only admins to send messages"],
+    ["{p}hidetag <text>", "Mention all members silently without showing tags"],
+    ["{p}tagall [text]", "List and mention every member in the group"],
+    ["{p}kick @user", "Remove mentioned or replied member"],
+    ["{p}promote / {p}demote @user", "Grant or remove admin role"]
+  ],
+  examples: ["{p}room close", "{p}hidetag update tonight", "{p}kick @user"],
+  tip: "Bot must be a group admin for open, close, kick, promote, and demote."
 };
 yuzuken.policy = { groupOnly: true, adminOnly: true };
 

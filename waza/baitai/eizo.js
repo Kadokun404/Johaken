@@ -48,6 +48,10 @@ yuzuken.meta = {
   desc: "Search and download YouTube audio or video",
   category: "media",
   usage: "{p}play <query | url> · {p}ytv <query | url>",
+  guide: [
+    ["{p}play <query or url>", "Search YouTube and send audio (MP3)"],
+    ["{p}ytv <query or url>", "Search YouTube and send video"]
+  ],
   examples: ["{p}play lofi beats", "{p}ytv https://youtu.be/dQw4w9WgXcQ"]
 };
 yuzuken.policy = { cooldownMs: 3000 };

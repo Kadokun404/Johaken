@@ -36,6 +36,7 @@ yuzuken.meta = {
   desc: "Check latency, uptime, and host memory",
   category: "base",
   usage: "{p}ping",
+  guide: [["{p}ping", "Check bot latency, uptime, and host RAM usage"]],
   examples: ["{p}ping", "{p}status"]
 };
 yuzuken.policy = { cooldownMs: 1000 };

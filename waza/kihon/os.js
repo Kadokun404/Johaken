@@ -65,6 +65,7 @@ yuzuken.meta = {
   desc: "Inspect host OS, CPU, memory, and disk specs",
   category: "base",
   usage: "{p}os",
+  guide: [["{p}os", "Show host OS, CPU, RAM, disk usage, and Node version"]],
   examples: ["{p}os", "{p}spec"]
 };
 yuzuken.policy = { cooldownMs: 1500 };

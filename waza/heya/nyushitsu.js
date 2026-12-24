@@ -148,10 +148,16 @@ yuzuken.meta = {
   desc: "Join WhatsApp group via invite link with approval tracking",
   category: "room",
   usage: "{p}join <invite-link> · reply link · {p}join pending | clear",
+  guide: [
+    ["{p}join <invite-link>", "Join a group directly or track pending approval (or reply to link)"],
+    ["{p}join pending", "List groups waiting for admin approval"],
+    ["{p}join clear", "Clear all pending join requests"]
+  ],
   examples: [
     "{p}join https://chat.whatsapp.com/AbCdEfGhIjKlMnOpQrStUv",
     "{p}join pending"
-  ]
+  ],
+  tip: "Groups requiring admin approval are tracked for 24h and notify you once accepted."
 };
 yuzuken.policy = { ownerOnly: true, cooldownMs: 2000 };
 

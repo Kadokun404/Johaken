@@ -20,8 +20,32 @@ test("defineCommand & verifyCommand validate specs", () => {
   });
   assert.equal(cmd.meta.category, "base");
   assert.deepEqual([...cmd.meta.cmd], ["hi", "hello"]);
+  assert.deepEqual([...cmd.guide], []);
+  assert.equal(cmd.tip, "");
   assert.deepEqual(verifyCommand(cmd), { ok: true, issues: [] });
   assert.equal(verifyCommand({ id: "" }).ok, false);
+
+  const guided = defineCommand({
+    id: "base.guided",
+    meta: {
+      name: "Guided",
+      category: "base",
+      cmd: ["guided"],
+      desc: "guided sample",
+      guide: [
+        ["{p}guided on", "Enable sample"],
+        ["", "Invalid entry"],
+        ["{p}guided off", ""]
+      ],
+      tip: "Reply to a message."
+    },
+    run: async () => {}
+  });
+  assert.deepEqual(
+    guided.guide.map((pair) => [...pair]),
+    [["{p}guided on", "Enable sample"]]
+  );
+  assert.equal(guided.tip, "Reply to a message.");
 });
 
 test("buildChain orders guards and rejects duplicate next()", async () => {

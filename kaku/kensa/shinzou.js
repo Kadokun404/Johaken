@@ -119,6 +119,30 @@ test("tone & manual output minimalist english", () => {
   );
   assert.equal(m.head, "Menu");
   assert.match(m.footer, /\.menu all/);
+
+  const guided = renderManual(
+    {
+      id: "room.sample",
+      meta: {
+        name: "Sample",
+        category: "room",
+        cmd: ["sample", "smp"],
+        desc: "Run sample action"
+      },
+      guide: [
+        ["{p}sample on", "Turn on"],
+        ["{p}sample off", "Turn off"]
+      ],
+      examples: ["{p}sample on"],
+      tip: "Admins only.",
+      policy: { groupOnly: true, adminOnly: true }
+    },
+    "."
+  );
+  assert.equal(guided.head, "Sample");
+  assert.match(guided.footer, /How to use/);
+  assert.match(guided.footer, /• \.sample on\n  Turn on/);
+  assert.match(guided.footer, /Note: Admins only\./);
 });
 
 test("end-to-end footer-first runtime pipeline and Johaken owner rules", async () => {
@@ -296,21 +320,56 @@ test("end-to-end footer-first runtime pipeline and Johaken owner rules", async (
     await send(".nolink on", { jid: room, participant: "6280000000001@s.whatsapp.net" });
     assert.match(lastFooter(sock), /enabled \(Delete\)/);
 
-    // English feature guide (.menu guide, .guide, .menu guide room) excludes hidden/root commands
+    // English feature guide (.guide, .menu guide, group, command, all) excludes hidden/root commands
     await send(".menu guide");
+    const guideRelay = sock.sent[sock.sent.length - 1];
     const guideText = lastFooter(sock);
-    assert.ok(guideText.includes(`Complete feature guide (${publicCount} commands)`));
-    assert.match(guideText, /Usage:/);
-    assert.match(guideText, /3-strike auto-kick/);
-    assert.doesNotMatch(guideText.replaceAll(".<cmd>", ""), /\b(Root|eval|cmd|prefix|style|self|restart)\b|\$|!!/);
+    assert.ok(guideText.includes(`Feature guide (${publicCount} commands)`));
+    const guideBtn = guideRelay.message?.interactiveMessage?.nativeFlowMessage?.buttons?.find(
+      (b) => b.name === "single_select"
+    );
+    assert.ok(guideBtn, "expected Browse Guide single_select button");
+    const guideBtnParams = JSON.parse(guideBtn.buttonParamsJson);
+    assert.equal(guideBtnParams.title, "Browse Guide");
+    assert.ok(guideBtnParams.sections.some((s) => s.title === "By Group"));
+    assert.ok(guideBtnParams.sections.some((s) => s.title === "Command Details"));
+    assert.doesNotMatch(
+      guideText.replaceAll(".<command>", ""),
+      /\b(Root|eval|cmd|prefix|style|self|restart)\b|\$|!!/
+    );
 
     await send(".guide");
-    assert.ok(lastFooter(sock).includes(`Complete feature guide (${publicCount} commands)`));
+    assert.ok(lastFooter(sock).includes(`Feature guide (${publicCount} commands)`));
 
     await send(".menu guide room");
     const roomGuide = lastFooter(sock);
-    assert.match(roomGuide, /antilink/);
+    assert.match(roomGuide, /antilink action strike/);
     assert.doesNotMatch(roomGuide, /media\.yt|lofi beats/);
+
+    await send(".guide antilink");
+    const antilinkRelay = sock.sent[sock.sent.length - 1];
+    assert.equal(antilinkRelay.message?.interactiveMessage?.body?.text, "Yuzuken · Guide · NoLink");
+    assert.match(lastFooter(sock), /How to use/);
+    assert.match(lastFooter(sock), /antilink action strike/);
+    assert.match(lastFooter(sock), /Note:/);
+
+    await send(".guide .ai");
+    const aiRelay = sock.sent[sock.sent.length - 1];
+    assert.equal(aiRelay.message?.interactiveMessage?.body?.text, "Yuzuken · Guide · Ask");
+    assert.match(lastFooter(sock), /g vn <question>/);
+
+    await send(".guide all");
+    const fullGuide = lastFooter(sock);
+    assert.ok(fullGuide.includes(`Full feature guide (${publicCount} commands)`));
+    assert.doesNotMatch(
+      fullGuide.replaceAll(".<command>", ""),
+      /\b(Root|eval|cmd|prefix|style|self|restart)\b|\$|!!/
+    );
+
+    await send(".guide eval");
+    assert.match(lastFooter(sock), /Unknown group or command/);
+    await send(".guide backup");
+    assert.match(lastFooter(sock), /Unknown group or command/);
 
     // NoLink default delete + real LID @mention (must use extendedTextMessage, not @62... mismatch)
     const sendLidLink = (id) =>

@@ -257,7 +257,7 @@ test("backup list, get, clean, retention cap, owner guard, and menu hiding work"
     assert.doesNotMatch(lastText(sock), /\bbackup\b/i);
 
     await emit(runtime, sock, ".menu guide");
-    assert.ok(lastText(sock).includes(`Complete feature guide (${publicCount} commands)`));
+    assert.ok(lastText(sock).includes(`Feature guide (${publicCount} commands)`));
     assert.doesNotMatch(lastText(sock), /\bbackup\b/i);
   } finally {
     await flushAndStop(runtime);

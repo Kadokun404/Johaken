@@ -35,7 +35,11 @@ yuzuken.meta = {
   desc: "Convert image to 512x512 WebP sticker or sticker to PNG",
   category: "media",
   usage: "{p}s [pack | author] · reply sticker with {p}toimg",
-  examples: ["{p}s Yuzuken | Johaken", "{p}toimg"]
+  guide: [
+    ["{p}s [pack | author]", "Send or reply to an image to create a WebP sticker"],
+    ["{p}toimg", "Reply to a sticker to convert it to PNG"]
+  ],
+  examples: ["{p}s", "{p}s Yuzuken | Johaken", "{p}toimg"]
 };
 yuzuken.policy = { cooldownMs: 2000 };
 

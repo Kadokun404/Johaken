@@ -30,6 +30,7 @@ yuzuken.meta = {
   desc: "Show bot uptime, host uptime, and runtime environment",
   category: "base",
   usage: "{p}runtime",
+  guide: [["{p}runtime", "Show bot uptime, host uptime, PID, mode, and plugin count"]],
   examples: ["{p}runtime", "{p}uptime"]
 };
 yuzuken.policy = { cooldownMs: 1500 };

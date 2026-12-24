@@ -1,3 +1,9 @@
+import {
+  renderFullGuide,
+  renderGroupGuide,
+  renderGuideOverview,
+  renderManual
+} from "#hyomen/annai.js";
 import { resolveMenuThumb } from "#hyomen/monsho.js";
 import { tone } from "#hyomen/hibiki.js";
 
@@ -9,30 +15,81 @@ function renderGroup(group, prefix) {
   return `${tone.title(group.name)}\n${lines.join("\n")}`;
 }
 
-function renderGuide(groups, prefix, total) {
-  const header = `Complete feature guide (${total} commands). Run ${prefix}<cmd> -h for individual command help.`;
-  const sections = groups.map((group) => {
-    const entries = group.commands.map((cmd) => {
-      const cmdList = cmd.meta.cmd;
-      const primary = cmdList[0];
-      const restAliases = cmdList.slice(1).map((a) => `${prefix}${a}`);
-      const extras = restAliases.length ? ` (${restAliases.join(", ")})` : "";
-      const rawDesc = cmd.meta.desc;
-      const note = rawDesc.endsWith(".") ? rawDesc : `${rawDesc}.`;
-      const usage = (cmd.usage || `{p}${primary}`).replaceAll("{p}", prefix);
-      const lines = [`• ${prefix}${primary}${extras}`, `  ${note}`, `  Usage: ${usage}`];
-      if (cmd.examples?.length) {
-        const ex = cmd.examples
-          .slice(0, 2)
-          .map((e) => e.replaceAll("{p}", prefix))
-          .join(" · ");
-        lines.push(`  Example: ${ex}`);
-      }
-      return lines.join("\n");
+function guideTargetFor(cmd, groupNames) {
+  return cmd.meta.cmd.find((a) => !groupNames.has(a)) || cmd.id;
+}
+
+function buildGuideButtons(groups, p, activeGroup = null) {
+  const groupNames = new Set(groups.map((g) => g.name));
+  const sections = [];
+
+  if (activeGroup) {
+    sections.push({
+      title: `${tone.title(activeGroup.name)} Commands`,
+      rows: activeGroup.commands.map((c) => ({
+        title: `${c.meta.name} (${p}${c.meta.cmd[0]})`,
+        description: c.meta.desc.slice(0, 72),
+        id: `${p}guide ${guideTargetFor(c, groupNames)}`
+      }))
     });
-    return `${tone.title(group.name)}\n${entries.join("\n\n")}`;
-  });
-  return `${header}\n\n${sections.join("\n\n")}`;
+    sections.push({
+      title: "Other Guides",
+      rows: [
+        ...groups
+          .filter((g) => g.name !== activeGroup.name)
+          .map((g) => ({
+            title: `${tone.title(g.name)} Guide`,
+            description: `${g.count} command${g.count === 1 ? "" : "s"}`,
+            id: `${p}guide ${g.name}`
+          })),
+        {
+          title: "Guide Overview",
+          description: "Return to guide summary",
+          id: `${p}guide`
+        }
+      ]
+    });
+  } else {
+    sections.push({
+      title: "By Group",
+      rows: [
+        ...groups.map((g) => ({
+          title: `${tone.title(g.name)} Guide`,
+          description: `${g.count} command${g.count === 1 ? "" : "s"} · ${g.commands.map((c) => c.meta.cmd[0]).join(", ")}`.slice(0, 72),
+          id: `${p}guide ${g.name}`
+        })),
+        {
+          title: "Full Guide (All)",
+          description: "Detailed guide for all groups",
+          id: `${p}guide all`
+        }
+      ]
+    });
+
+    const detailed = groups
+      .flatMap((g) => g.commands)
+      .filter((c) => Array.isArray(c.guide) && c.guide.length > 1);
+    if (detailed.length) {
+      sections.push({
+        title: "Command Details",
+        rows: detailed.map((c) => ({
+          title: `${c.meta.name} (${p}${c.meta.cmd[0]})`,
+          description: c.meta.desc.slice(0, 72),
+          id: `${p}guide ${guideTargetFor(c, groupNames)}`
+        }))
+      });
+    }
+  }
+
+  return [
+    {
+      name: "single_select",
+      buttonParamsJson: JSON.stringify({
+        title: "Browse Guide",
+        sections
+      })
+    }
+  ];
 }
 
 const yuzuken = async (frame) => {
@@ -49,23 +106,45 @@ const yuzuken = async (frame) => {
 
   if (frame.alias === "guide" || target === "guide") {
     const sub = (frame.alias === "guide" ? target : positional[1] || "").toLowerCase();
-    if (sub) {
-      const match = groups.find((g) => g.name === sub);
-      if (!match) {
-        const names = groups.map((g) => g.name).join(", ");
-        return frame.note(`Unknown group '${sub}'. Available: ${names}`, { plain });
-      }
-      return frame.reply(renderGuide([match], p, match.count), {
-        head: `${bot} · Guide (${tone.title(match.name)})`,
+    if (!sub) {
+      return frame.reply(renderGuideOverview(groups, p), {
+        head: `${bot} · Guide`,
+        buttons: plain ? [] : buildGuideButtons(groups, p),
         plain,
         thumb
       });
     }
-    return frame.reply(renderGuide(groups, p, total), {
-      head: `${bot} · Guide`,
-      plain,
-      thumb
-    });
+    if (sub === "all") {
+      return frame.reply(renderFullGuide(groups, p), {
+        head: `${bot} · Full Guide`,
+        buttons: plain ? [] : buildGuideButtons(groups, p),
+        plain,
+        thumb
+      });
+    }
+    const match = groups.find((g) => g.name === sub);
+    if (match) {
+      return frame.reply(renderGroupGuide(match, p), {
+        head: `${bot} · Guide · ${tone.title(match.name)}`,
+        buttons: plain ? [] : buildGuideButtons(groups, p, match),
+        plain,
+        thumb
+      });
+    }
+    const clean = sub.startsWith(p) ? sub.slice(p.length) : sub;
+    const cmdMatch = groups
+      .flatMap((g) => g.commands)
+      .find((c) => c.id.toLowerCase() === clean || c.meta.cmd.includes(clean));
+    if (cmdMatch) {
+      const manual = renderManual(cmdMatch, p);
+      return frame.reply(manual.footer, {
+        head: `${bot} · Guide · ${manual.head}`,
+        plain,
+        thumb
+      });
+    }
+    const names = groups.map((g) => g.name).join(", ");
+    return frame.note(`Unknown group or command '${sub}'. Groups: ${names} · Try ${p}guide`, { plain });
   }
 
   if (!target) {
@@ -78,7 +157,7 @@ const yuzuken = async (frame) => {
       "",
       overview,
       "",
-      `${p}menu <group> · ${p}menu guide · ${p}menu all · ${p}<cmd> -h`
+      `${p}menu <group> · ${p}guide · ${p}menu all · ${p}<command> -h`
     ].join("\n");
 
     const buttons = plain
@@ -99,7 +178,7 @@ const yuzuken = async (frame) => {
                     })),
                     {
                       title: "Guide",
-                      description: "Full English feature guide",
+                      description: "Clear feature guide & options",
                       id: `${p}menu guide`
                     },
                     {
@@ -138,8 +217,17 @@ yuzuken.meta = {
   cmd: ["menu", "help", "m", "guide"],
   desc: "Browse command groups, full list, or English feature guide",
   category: "base",
-  usage: "{p}menu [group | guide [group] | all | -t]",
-  examples: ["{p}menu", "{p}menu guide", "{p}menu media", "{p}menu all", "{p}menu -t"]
+  usage: "{p}menu [group | guide [group | command | all] | all | -t]",
+  guide: [
+    ["{p}menu", "Open main menu with group picker"],
+    ["{p}menu <group>", "Show commands in one group"],
+    ["{p}menu all", "Show compact list of all commands"],
+    ["{p}guide", "Open feature guide overview and picker"],
+    ["{p}guide <group | command>", "Show detailed guide for a group or command"],
+    ["{p}guide all", "Show full guide for every group"],
+    ["{p}menu -t", "Send menu or guide as plain text"]
+  ],
+  examples: ["{p}menu", "{p}guide", "{p}guide room", "{p}guide antilink", "{p}menu -t"]
 };
 
 export default yuzuken;

@@ -45,6 +45,11 @@ yuzuken.meta = {
   desc: "Inspect sender or current group details",
   category: "base",
   usage: "{p}info",
+  guide: [
+    ["{p}info", "Show group details in groups, or your profile in DM"],
+    ["{p}whoami", "Always show your own sender details"],
+    ["{p}roominfo", "Show current group info, member count, and settings"]
+  ],
   examples: ["{p}info", "{p}whoami", "{p}roominfo"]
 };
 
