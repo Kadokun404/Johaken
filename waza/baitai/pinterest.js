@@ -4,7 +4,9 @@ const TARGET_PHOTOS = 20;
 const TARGET_VIDEOS = 3;
 const MAX_CACHE_KEYS = 40;
 const DL_CONCURRENCY = 5;
+const SESSION_TTL_MS = 15 * 60 * 1000;
 const history = new Map();
+let session = null;
 
 const pickVideo = (pin) => {
   const list = pin?.videos?.video_list || pin?.story_pin_data?.pages?.[0]?.blocks?.[0]?.video?.video_list;
@@ -23,35 +25,69 @@ const pickImage = (pin) =>
   pin?.image_large_url ||
   "";
 
-async function fetchPage(query, bookmark = "") {
+function readCookies(res) {
+  const raw = res.headers.getSetCookie?.() || [res.headers.get("set-cookie")].filter(Boolean);
+  const cookie = raw.map((c) => c.split(";")[0]).filter(Boolean).join("; ");
+  const csrf = raw.map((c) => c.match(/csrftoken=([^;]+)/)?.[1]).find(Boolean) || "";
+  return { cookie, csrf };
+}
+
+async function getSession(force = false) {
+  if (!force && session && Date.now() - session.at < SESSION_TTL_MS) return session;
+  let res = await fetch("https://www.pinterest.com/", {
+    method: "HEAD",
+    headers: { "User-Agent": UA },
+    signal: AbortSignal.timeout(10_000)
+  });
+  let parsed = readCookies(res);
+  if (!parsed.csrf) {
+    res = await fetch("https://www.pinterest.com/", {
+      headers: { "User-Agent": UA },
+      signal: AbortSignal.timeout(10_000)
+    });
+    parsed = readCookies(res);
+    await res.body?.cancel?.().catch(() => {});
+  }
+  session = { ...parsed, at: Date.now() };
+  return session;
+}
+
+async function fetchPage(query, bookmark = "", retried = false) {
+  const sess = await getSession(retried);
+  const sourceUrl = `/search/pins/?q=${encodeURIComponent(query)}&rs=typed`;
   const data = JSON.stringify({
-    options: { query, scope: "pins", page_size: 50, bookmarks: bookmark ? [bookmark] : [] },
+    options: { query, scope: "pins", page_size: 25, bookmarks: bookmark ? [bookmark] : [] },
     context: {}
   });
-  const qs = new URLSearchParams({ source_url: `/search/pins/?q=${encodeURIComponent(query)}&rs=typed`, data });
+  const qs = new URLSearchParams({ source_url: sourceUrl, data });
   const res = await fetch(`https://www.pinterest.com/resource/BaseSearchResource/get/?${qs}`, {
-    headers: { ...HEADERS, Accept: "application/json", "X-Requested-With": "XMLHttpRequest" },
-    signal: AbortSignal.timeout(12_000)
-  }).catch(() => null);
-
-  if (res?.ok) {
-    const json = await res.json().catch(() => null);
-    const results = json?.resource_response?.data?.results;
-    if (Array.isArray(results) && results.length) {
-      const bm = json?.resource_response?.bookmark;
-      return { results, bookmark: bm && bm !== "-end-" ? String(bm) : "", htmlFallback: false };
-    }
-  }
-  if (bookmark) return { results: [], bookmark: "", htmlFallback: false };
-
-  const htmlRes = await fetch(`https://www.pinterest.com/search/pins/?q=${encodeURIComponent(query)}`, {
-    headers: { ...HEADERS, Accept: "text/html" },
+    headers: {
+      "User-Agent": UA,
+      Accept: "application/json, text/javascript, */*; q=0.01",
+      "X-Requested-With": "XMLHttpRequest",
+      "X-Pinterest-AppState": "active",
+      "X-Pinterest-PWS-Handler": "www/search/[scope].js",
+      "X-Pinterest-Source-Url": sourceUrl,
+      ...(sess.csrf ? { "X-CSRFToken": sess.csrf } : {}),
+      ...(sess.cookie ? { Cookie: sess.cookie } : {}),
+      Referer: `https://www.pinterest.com${sourceUrl}`
+    },
     signal: AbortSignal.timeout(12_000)
   });
-  if (!htmlRes.ok) throw new Error(`HTTP ${htmlRes.status} from Pinterest`);
-  const html = await htmlRes.text();
-  const urls = [...new Set(html.match(/https:\/\/i\.pinimg\.com\/originals\/[a-zA-Z0-9/_-]+\.(?:jpg|jpeg|png|webp)/gi) || [])];
-  return { results: urls.map((url) => ({ images: { orig: { url } } })), bookmark: "", htmlFallback: true };
+
+  if (res.status === 403 && !retried) {
+    session = null;
+    return fetchPage(query, bookmark, true);
+  }
+  if (!res.ok) throw new Error(`HTTP ${res.status} from Pinterest`);
+
+  const json = await res.json().catch(() => null);
+  const results = json?.resource_response?.data?.results;
+  const bm = json?.resource_response?.bookmark;
+  return {
+    results: Array.isArray(results) ? results : [],
+    bookmark: bm && bm !== "-end-" ? String(bm) : ""
+  };
 }
 
 async function downloadOne(url) {
@@ -86,7 +122,7 @@ async function collectMedia(state, query, isVideo, need) {
         }
       }
       state.bookmark = page.bookmark;
-      if (page.htmlFallback || !page.bookmark) state.exhausted = true;
+      if (!page.bookmark) state.exhausted = true;
     }
 
     if (!state.queue.length) break;
@@ -142,7 +178,7 @@ yuzuken.menu = true;
 yuzuken.meta = {
   id: "media.pin",
   name: "Pinterest",
-  cmd: ["pin", "psearch", "pinsearch", "pfind"],
+  cmd: ["pin"],
   desc: "Send 20 HD Pinterest photos as an album without repeating previous results",
   category: "media",
   usage: "{p}pin [video] <query>",

@@ -73,9 +73,19 @@ test("pin sends 20 photos as one WA album, skips seen photos across calls, pagin
   const page2 = Array.from({ length: 15 }, (_, i) => photoPin(i + 26));
   const jid = "120363000000000777@g.us";
 
-  globalThis.fetch = async (url) => {
+  assert.deepEqual(pinCmd.meta.cmd, ["pin"]);
+  const seenHeaders = [];
+
+  globalThis.fetch = async (url, init = {}) => {
     const s = String(url);
+    if (s === "https://www.pinterest.com/") {
+      return new Response(null, {
+        status: 200,
+        headers: { "set-cookie": "csrftoken=mockcsrf; Path=/" }
+      });
+    }
     if (s.includes("BaseSearchResource")) {
+      seenHeaders.push(new Headers(init.headers));
       const qs = new URL(s).searchParams.get("data");
       const parsed = JSON.parse(qs);
       const bm = parsed.options.bookmarks?.[0] || "";
@@ -90,6 +100,10 @@ test("pin sends 20 photos as one WA album, skips seen photos across calls, pagin
   try {
     // Batch 1: 20 unique photos in a single album
     const s1 = await runPin(jid, ["anime"]);
+    assert.ok(seenHeaders.length >= 1);
+    assert.equal(seenHeaders[0].get("x-csrftoken"), "mockcsrf");
+    assert.match(seenHeaders[0].get("cookie") || "", /csrftoken=mockcsrf/);
+    assert.equal(seenHeaders[0].get("x-pinterest-pws-handler"), "www/search/[scope].js");
     const album1 = s1.sent.find((x) => x.content?.album);
     const items1 = s1.sent.filter((x) => x.content?.image);
     assert.deepEqual(album1?.content?.album, { expectedImageCount: 20, expectedVideoCount: 0 });
@@ -132,6 +146,12 @@ test("pin video sends video album with MEDIA_ALBUM association", async () => {
 
   globalThis.fetch = async (url) => {
     const s = String(url);
+    if (s === "https://www.pinterest.com/") {
+      return new Response(null, {
+        status: 200,
+        headers: { "set-cookie": "csrftoken=mockcsrf; Path=/" }
+      });
+    }
     if (s.includes("BaseSearchResource")) {
       return Response.json({
         resource_response: { data: { results: [videoPin(1), videoPin(2), videoPin(3)] }, bookmark: "-end-" }
