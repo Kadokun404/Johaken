@@ -148,6 +148,16 @@ test("LlmAdapter keyless gemini-web manages session lifecycle and legacy import 
     assert.deepEqual(imp, { kind: "session", name: "old" });
     assert.equal(llm.hasSession("u1"), true);
 
+    // Stateless complete() does not read or mutate aiMemory
+    const beforeSess = stores.aiMemory.getSession("u1");
+    const comp = await llm.complete("convert code", { systemPrompt: "Output JS only." });
+    assert.equal(comp.provider, "gemini-web");
+    assert.equal(comp.reply, "reply-3");
+    assert.equal(calls[2].prev, "");
+    assert.match(calls[2].prompt, /^Output JS only\.\n\nconvert code$/);
+    assert.equal(stores.aiMemory.getSession("u1"), beforeSess);
+    assert.equal(llm.hasSession("u2"), false);
+
     await stores.aiMemory.store.flush();
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });

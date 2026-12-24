@@ -293,8 +293,9 @@ export class LlmAdapter {
     return this.#memory.history(userId).length > 0;
   }
 
-  async #gemini(history, prompt) {
+  async #gemini(history, prompt, systemOverride = null) {
     const { geminiKey, geminiModel, systemPrompt } = this.#config.llm;
+    const sys = systemOverride === null ? systemPrompt : systemOverride;
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(geminiKey)}`;
     const contents = [
       ...history.map((m) => ({
@@ -303,14 +304,12 @@ export class LlmAdapter {
       })),
       { role: "user", parts: [{ text: prompt }] }
     ];
+    const body = sys ? { systemInstruction: { parts: [{ text: sys }] }, contents } : { contents };
 
     const res = await fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents
-      })
+      body: JSON.stringify(body)
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data?.error?.message || `gemini http ${res.status}`);
@@ -319,8 +318,14 @@ export class LlmAdapter {
     return text;
   }
 
-  async #openai(history, prompt) {
+  async #openai(history, prompt, systemOverride = null) {
     const { openAiUrl, openAiKey, openAiModel, systemPrompt } = this.#config.llm;
+    const sys = systemOverride === null ? systemPrompt : systemOverride;
+    const messages = [
+      ...(sys ? [{ role: "system", content: sys }] : []),
+      ...history.map((m) => ({ role: m.role, content: m.text })),
+      { role: "user", content: prompt }
+    ];
     const res = await fetch(`${openAiUrl}/chat/completions`, {
       method: "POST",
       headers: {
@@ -329,11 +334,7 @@ export class LlmAdapter {
       },
       body: JSON.stringify({
         model: openAiModel,
-        messages: [
-          { role: "system", content: systemPrompt },
-          ...history.map((m) => ({ role: m.role, content: m.text })),
-          { role: "user", content: prompt }
-        ]
+        messages
       })
     });
     const data = await res.json().catch(() => ({}));
@@ -341,6 +342,25 @@ export class LlmAdapter {
     const text = data?.choices?.[0]?.message?.content?.trim();
     if (!text) throw new Error("empty response from provider.");
     return text;
+  }
+
+  async complete(prompt, { systemPrompt = "" } = {}) {
+    const clean = String(prompt || "").trim();
+    if (!clean) throw new Error("Prompt cannot be empty.");
+
+    const sys = String(systemPrompt || "").trim();
+    const active = this.provider;
+    if (active === "gemini-web") {
+      const input = sys ? `${sys}\n\n${clean}` : clean;
+      const { response } = await this.#webAsk(input, "");
+      return { provider: active, reply: response };
+    }
+
+    const reply =
+      active === "gemini"
+        ? await this.#gemini([], clean, sys)
+        : await this.#openai([], clean, sys);
+    return { provider: active, reply };
   }
 
   async ask(userId, prompt) {

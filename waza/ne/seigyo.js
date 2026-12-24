@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { adaptPluginSource } from "#hashi/henkan.js";
 import { tone } from "#hyomen/hibiki.js";
 
 const MAX_PLUGIN_BYTES = 512 * 1024;
@@ -62,6 +63,8 @@ function parsePluginCommand(frame) {
   let replace = false;
   let purge = false;
   let asText = false;
+  let forceAdapt = false;
+  let noAdapt = false;
   const positional = [];
 
   for (const tok of tokens) {
@@ -69,6 +72,11 @@ function parsePluginCommand(frame) {
     if (low === "-ar" || low === "-ra") {
       if (!action) action = "add";
       replace = true;
+      continue;
+    }
+    if (low === "-ac" || low === "-ca") {
+      if (!action) action = "add";
+      forceAdapt = true;
       continue;
     }
     if (low === "-dp" || low === "-pd") {
@@ -83,6 +91,14 @@ function parsePluginCommand(frame) {
     }
     if (low === "-r" || low === "--replace" || low === "-f" || low === "--force") {
       replace = true;
+      continue;
+    }
+    if (low === "-c" || low === "--convert" || low === "--adapt") {
+      forceAdapt = true;
+      continue;
+    }
+    if (low === "--raw" || low === "--no-adapt") {
+      noAdapt = true;
       continue;
     }
     if (low === "-p" || low === "--purge") {
@@ -106,12 +122,12 @@ function parsePluginCommand(frame) {
   }
 
   if (!action) {
-    if (replace) action = "add";
+    if (replace || forceAdapt) action = "add";
     else if (frame.kind === "documentMessage") action = "add";
     else if (!positional.length) action = "list";
   }
 
-  return { action, replace, purge, asText, args: positional, inlineCode };
+  return { action, replace, purge, asText, forceAdapt, noAdapt, args: positional, inlineCode };
 }
 
 async function extractPluginSource(frame, inlineCode) {
@@ -157,9 +173,36 @@ async function extractPluginSource(frame, inlineCode) {
 
 const yuzuken = async (frame) => {
   const loader = frame.runtime.loader;
-  const { action, replace, purge, asText, args, inlineCode } = parsePluginCommand(frame);
+  const { action, replace, purge, asText, forceAdapt, noAdapt, args, inlineCode } = parsePluginCommand(frame);
   const arg = args[0] || "";
   const p = frame.prefix || ".";
+
+  const formatAddReply = (res, sourceLabel, { adapted = false } = {}) => {
+    const cmd = res.command;
+    const pairs = [
+      ["Status", adapted ? (res.replaced ? "Adapted & Replaced" : "Adapted & Installed") : res.replaced ? "Replaced" : "Installed"],
+      ["Plugin", `${cmd.id} (${cmd.meta.name})`],
+      ["Path", `waza/${res.relPath}`],
+      ["Group", tone.title(cmd.meta.category)],
+      ["Menu", cmd.menu ? "Visible" : "Hidden"],
+      ["Cmd", cmd.meta.cmd.map((a) => `${p}${a}`).join(", ")],
+      ["Source", sourceLabel]
+    ];
+    if (res.prevRelPath && res.prevRelPath !== res.relPath) {
+      pairs.splice(3, 0, ["Moved", `waza/${res.prevRelPath}`]);
+    }
+    if (adapted) {
+      pairs.push(["Inspect", `plugin -g ${cmd.meta.cmd[0]} -t`]);
+    }
+    const head = adapted
+      ? res.replaced
+        ? "Plugin Adapted & Updated"
+        : "Plugin Adapted"
+      : res.replaced
+        ? "Plugin Updated"
+        : "Plugin Added";
+    return frame.reply(tone.pairs(pairs, 8), { head });
+  };
 
   if (action === "list") {
     const all = loader.list();
@@ -251,26 +294,64 @@ const yuzuken = async (frame) => {
     const src = await extractPluginSource(frame, inlineCode);
     if (!src.ok) return frame.note(src.error);
 
-    const res = await loader.install(arg, src.code, {
-      replace,
-      docFileName: src.docFileName
-    });
-    if (!res.ok) return frame.err(res.error);
-
-    const cmd = res.command;
-    const pairs = [
-      ["Status", res.replaced ? "Replaced" : "Installed"],
-      ["Plugin", `${cmd.id} (${cmd.meta.name})`],
-      ["Path", `waza/${res.relPath}`],
-      ["Group", tone.title(cmd.meta.category)],
-      ["Menu", cmd.menu ? "Visible" : "Hidden"],
-      ["Cmd", cmd.meta.cmd.map((a) => `${p}${a}`).join(", ")],
-      ["Source", src.origin]
-    ];
-    if (res.prevRelPath && res.prevRelPath !== res.relPath) {
-      pairs.splice(3, 0, ["Moved", `waza/${res.prevRelPath}`]);
+    let res = null;
+    if (!forceAdapt) {
+      res = await loader.install(arg, src.code, {
+        replace,
+        docFileName: src.docFileName
+      });
+      if (res.ok) {
+        return formatAddReply(res, src.origin);
+      }
+      if (noAdapt || !res.stageError) {
+        return frame.err(res.error);
+      }
     }
-    return frame.reply(tone.pairs(pairs, 8), { head: res.replaced ? "Plugin Updated" : "Plugin Added" });
+
+    const llm = frame.runtime.adapters?.llm;
+    if (typeof llm?.complete !== "function") {
+      return frame.err(res?.error || "AI adapter unavailable for auto-adapt.");
+    }
+
+    await frame.react("⏳").catch(() => {});
+    const existingAliases = loader.list().flatMap((c) => c.meta.cmd);
+    let lastError = res?.error || "";
+    let previousAttempt = "";
+
+    try {
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const adapted = await adaptPluginSource({
+          llm,
+          source: src.code,
+          error: lastError,
+          nameHint: arg,
+          docFileName: src.docFileName,
+          existingAliases,
+          replace,
+          previousAttempt
+        });
+        const installRes = await loader.install(arg, adapted.code, {
+          replace,
+          docFileName: src.docFileName
+        });
+        if (installRes.ok) {
+          await frame.react("✅").catch(() => {});
+          return formatAddReply(installRes, `${src.origin} · Auto-adapted (${adapted.provider})`, {
+            adapted: true
+          });
+        }
+        if (attempt === 1 && (installRes.stageError || /alias '.*' conflicts/.test(installRes.error))) {
+          previousAttempt = adapted.code;
+          lastError = installRes.error;
+          continue;
+        }
+        await frame.react("❌").catch(() => {});
+        return frame.err(`Auto-adapt failed: ${installRes.error}`);
+      }
+    } catch (err) {
+      await frame.react("❌").catch(() => {});
+      return frame.err(`Auto-adapt failed: ${err.message}${res?.error ? `\nOriginal: ${res.error}` : ""}`);
+    }
   }
 
   if (action === "del") {
@@ -336,18 +417,27 @@ yuzuken.meta = {
   id: "root.cmdctl",
   name: "Plugin",
   cmd: ["plugin", "plugins", "pl", "cmd", "cmds", "mod"],
-  desc: "Add, replace, delete, inspect, reload, and manage plugins",
+  desc: "Add, auto-adapt, replace, delete, inspect, reload, and manage plugins",
   category: "root",
-  usage: "plugin <add|-a|del|-d|get|-g|list|info|reload|enable|disable|trash|restore|empty> [name] [-r|-p|-t]",
+  usage: "plugin <add|-a|del|-d|get|-g|list|info|reload|enable|disable|trash|restore|empty> [name] [-r|-c|--raw|-p|-t]",
+  guide: [
+    ["plugin -a [name]", "Install plugin from .js doc, reply, or inline; auto-adapts foreign plugins"],
+    ["plugin -a -r [name]", "Replace an existing plugin (also supports -ar)"],
+    ["plugin -a -c [name]", "Force AI adaptation even if plugin is already valid (also --adapt / -ac)"],
+    ["plugin -a --raw [name]", "Skip AI auto-adaptation and show raw staging errors"],
+    ["plugin -g <cmd> [-t]", "Send plugin file as .js document or plain text (-t / -gt)"],
+    ["plugin -d <cmd> [-p]", "Move plugin to trash, or delete permanently with -p"],
+    ["plugin list / info <cmd>", "List all loaded plugins or inspect one plugin's metadata"],
+    ["plugin reload [cmd]", "Reload one plugin or all plugins"]
+  ],
   examples: [
     "plugin -a",
-    "plugin -a dice",
     "plugin -a dice -r",
-    "plugin -d dice",
-    "plugin -g play",
+    "plugin -a -c dice",
+    "plugin -a --raw",
     "plugin -g play -t",
-    "plugin list",
-    "plugin info play"
+    "plugin -d dice",
+    "plugin list"
   ]
 };
 yuzuken.policy = { ownerOnly: true, bypassPrefix: true, locked: true };

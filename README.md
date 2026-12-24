@@ -61,7 +61,7 @@ switch at runtime with `.style mode <footer|card|plain>` (owner only):
 | `root` | `root.prefix` | `prefix` | owner multi-prefix + bypass prefix; users require default `.` |
 | `root` | `root.mode` | `self`, `public`, `lock`, `unlock`, `mode` | persistent self/public & lock/unlock (no-prefix) |
 | `root` | `root.backup` | `backup`, `bk`, `zip` | create & send zip backups (`code`, `db`, `full`, `auth`, `list`, `get`, `clean`) |
-| `root` | `root.cmdctl` | `plugin`, `plugins`, `pl`, `cmd`, `cmds`, `mod` | `yuzuken.meta` plugin manager (`-a`, `-d`, `-g` / `-t`, `-r`, `-p`, `.js` doc / reply code, `info`, `list`, `reload`, `restore`) |
+| `root` | `root.cmdctl` | `plugin`, `plugins`, `pl`, `cmd`, `cmds`, `mod` | `yuzuken.meta` plugin manager (`-a` auto-adapts foreign plugins, `-c`/`--adapt`, `--raw`, `-d`, `-g`/`-t`, `-r`, `-p`, `info`, `list`, `reload`, `restore`) |
 | `root` | `root.file` | `file`, `files`, `fs`, `fm` | root file manager (`ls`, `cat`, `get`, `add`/`-a`, `replace`/`-r`, `mv`/`rename`, `cp`, `mkdir`, `del`/`-d` → `archive/`, `archive`, `restore`, `empty`) |
 | `root` | `root.style` | `style`, `theme` | surface mode, menu thumbnail (`style thumb`), & preview metadata |
 | `root` | `root.sys` | `$`, `!`, `!!`, `eval`, `restart` | owner shell exec, sync/async eval, & reboot (hidden from menu) |

@@ -375,7 +375,7 @@ export class CommandLoader {
         : "";
       candidate = await this.#loadFile(stageFile, { virtualPath });
     } catch (err) {
-      return { ok: false, error: err.message };
+      return { ok: false, error: err.message, stageError: true };
     } finally {
       await fs.rm(stageFile, { force: true }).catch(() => {});
       await fs.rmdir(stageDir).catch(() => {});

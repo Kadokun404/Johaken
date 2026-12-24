@@ -423,3 +423,106 @@ test("plugin manager handles direct .js docs, quoted .js docs, and rejects non-.
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("plugin manager auto-adapts foreign plugins, self-heals on retry, and honors --raw / --adapt", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yuzuken-pladapt-"));
+  const runtime = await bootIsolatedRuntime(tmp);
+  const sock = makeSock();
+
+  const foreignPath = "../helper/" + "interactive-message.js";
+  const foreignSrc = [
+    `import { sendInteractive } from "${foreignPath}";`,
+    "export default {",
+    '  name: "test button",',
+    '  commands: ["tbtn"],',
+    "  async run(ctx) {",
+    '    return sendInteractive(ctx.sock, ctx.jid, { body: "hello" });',
+    "  }",
+    "};"
+  ].join("\n");
+
+  const adaptedBtn = `
+const yuzuken = async (frame) => {
+  return frame.reply("adapted-ok", { head: "Test Button" });
+};
+yuzuken.menu = true;
+yuzuken.meta = {
+  name: "Test Button",
+  cmd: ["tbtn"],
+  desc: "Adapted interactive button test",
+  category: "base"
+};
+export default yuzuken;
+`;
+
+  let llmCalls = [];
+  let responder = async () => ({ provider: "mock-ai", reply: "```js\n" + adaptedBtn + "\n```" });
+  runtime.adapters.llm = {
+    provider: "mock-ai",
+    async complete(prompt, opts) {
+      llmCalls.push({ prompt, opts });
+      return responder(prompt, opts, llmCalls.length);
+    }
+  };
+
+  try {
+    // 1. Foreign plugin auto-adapts on plugin -a and runs live
+    await emit(runtime, sock, "plugin -a", { quotedText: foreignSrc });
+    assert.equal(llmCalls.length, 1);
+    assert.match(llmCalls[0].prompt, /interactive-message\.js/);
+    assert.match(lastFooter(sock), /Adapted & Installed/);
+    assert.match(lastFooter(sock), /mock-ai/);
+    assert.match(lastFooter(sock), /plugin -g tbtn -t/);
+    await emit(runtime, sock, ".tbtn");
+    assert.match(lastFooter(sock), /adapted-ok/);
+
+    // 2. Self-healing retry when attempt 1 fails staging syntax check
+    llmCalls = [];
+    responder = async (_prompt, _opts, n) => {
+      if (n === 1) {
+        return { provider: "mock-ai", reply: "```js\nexport default {\n```" };
+      }
+      return {
+        provider: "mock-ai",
+        reply: "```js\n" + dicePlugin({ id: "base.healed", name: "Healed", cmd: ["healed"], category: "base", tag: "heal2" }) + "\n```"
+      };
+    };
+    await emit(runtime, sock, "plugin -a healed", { quotedText: foreignSrc });
+    assert.equal(llmCalls.length, 2);
+    assert.match(llmCalls[1].prompt, /Previous conversion attempt/);
+    assert.match(lastFooter(sock), /Adapted & Installed/);
+    await emit(runtime, sock, ".healed");
+    assert.match(lastFooter(sock), /rolled:heal2/);
+
+    // 3. --raw skips AI and surfaces original staging error
+    llmCalls = [];
+    await emit(runtime, sock, "plugin -a --raw", { quotedText: foreignSrc });
+    assert.equal(llmCalls.length, 0);
+    assert.match(lastFooter(sock), /interactive-message\.js/);
+
+    // 4. -c / --adapt forces adaptation even for a valid native plugin
+    llmCalls = [];
+    responder = async () => ({
+      provider: "mock-ai",
+      reply: "```js\n" + dicePlugin({ id: "base.forced", name: "Forced", cmd: ["forced"], category: "base", tag: "f1" }) + "\n```"
+    });
+    await emit(runtime, sock, "plugin -a -c forced", {
+      quotedText: dicePlugin({ id: "base.forced", name: "Forced", cmd: ["forced"], category: "base", tag: "orig" })
+    });
+    assert.equal(llmCalls.length, 1);
+    assert.match(lastFooter(sock), /Adapted & Installed/);
+    await emit(runtime, sock, ".forced");
+    assert.match(lastFooter(sock), /rolled:f1/);
+
+    // 5. Duplicate native plugin without -r does NOT call AI
+    llmCalls = [];
+    await emit(runtime, sock, "plugin -a forced", {
+      quotedText: dicePlugin({ id: "base.forced", name: "Forced", cmd: ["forced"], category: "base", tag: "dup" })
+    });
+    assert.equal(llmCalls.length, 0);
+    assert.match(lastFooter(sock), /Add -r to replace/);
+  } finally {
+    await stopRuntime(runtime);
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
