@@ -51,7 +51,7 @@ switch at runtime with `.style mode <footer|card|plain>` (owner only):
 | `base` | `base.os` | `os`, `spec`, `host` | host os, cpu, memory, and disk specs |
 | `base` | `base.meta` | `info`, `whoami`, `roominfo` | sender or group details |
 | `intel` | `intel.ask` | `ai`, `ask`, `chat`, `g`, `gemini` | keyless gemini web sessions, `vn` voice note, `--rich`, `-e`/`-r` export/import, `reset` |
-| `media` | `media.yt` | `play`, `yt`, `ytv` | youtube search & audio/video fetch |
+| `media` | `media.yt` | `play`, `yt`, `ytv`, `ytmp4`, `yts`, `shorts` | youtube search & audio/video/shorts with 3-layer cache |
 | `media` | `media.track` | `music`, `spotify`, `sp` | deezer, itunes, spotify oembed |
 | `media` | `media.webp` | `sticker`, `s`, `toimg` | png/image ↔ 512×512 webp sticker |
 | `media` | `media.cat` | `cat`, `readfile`, `viewdoc` | preview code/text with Copy button or resend docs/media natively |
@@ -98,4 +98,4 @@ npm run smoke
 npm test
 ```
 
-> note: `g vn` voice notes require `ffmpeg`. `.play`/`.ytv` use pure `fetch` directly to `youtube.com` with optional `YT_COOKIES_FILE` in `.env` (for datacenter IPs hit by YouTube bot checks). ai works out of the box via keyless gemini web sessions; `GEMINI_API_KEY` or `AI_API_KEY` in `.env` are optional overrides.
+> note: `g vn` voice notes require `ffmpeg`. `.play`/`.yt` fetch MP3 via `ht.flvto.online` with direct `youtube.com` fallback + 3-layer cache, while `.ytv`/`.shorts` fetch directly from `youtube.com` (using `YT_PROXY_URL` or `YT_COOKIES_FILE` in `.env` if datacenter IPs are blocked). ai works out of the box via keyless gemini web sessions; `GEMINI_API_KEY` or `AI_API_KEY` in `.env` are optional overrides.

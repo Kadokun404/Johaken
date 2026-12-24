@@ -76,6 +76,10 @@ const PLAYER_CLIENTS = Object.freeze({
 const AUDIO_CLIENT_ORDER = Object.freeze([PLAYER_CLIENTS.VISIONOS, PLAYER_CLIENTS.ANDROID_VR, PLAYER_CLIENTS.IOS]);
 const VIDEO_CLIENT_ORDER = Object.freeze([PLAYER_CLIENTS.VISIONOS, PLAYER_CLIENTS.ANDROID_VR, PLAYER_CLIENTS.IOS]);
 
+const FLVTO_URL = "https://ht.flvto.online/converter";
+const FLVTO_ORIGIN = "https://ht.flvto.online";
+const FLVTO_POLL_MS = 1200;
+const FLVTO_MAX_POLLS = 8;
 const VISITOR_TTL_MS = 6 * 60 * 60 * 1000;
 const CHUNK_BYTES = 512 * 1024;
 const CHUNK_CONCURRENCY = 4;
@@ -83,8 +87,8 @@ const SEARCH_TTL_MS = 30 * 60 * 1000;
 const MAX_SEARCH_CACHE = 80;
 const MAX_DISK_FILES = 30;
 const AUDIO_EXTS = [
-  ["m4a", "audio/mp4"],
   ["mp3", "audio/mpeg"],
+  ["m4a", "audio/mp4"],
   ["webm", "audio/webm"]
 ];
 const visitorCache = new Map();
@@ -931,22 +935,116 @@ async function fetchYoutubeStream(
   throw new Error(`youtube.com blocked stream (${lastReason}).`);
 }
 
+async function fetchFlvtoAudio(
+  videoId,
+  title = "audio",
+  { maxBytes = 64 * 1024 * 1024, pollDelayMs = FLVTO_POLL_MS, maxPolls = FLVTO_MAX_POLLS } = {}
+) {
+  const targetUrl = `https://www.youtube.com/watch?v=${videoId}`;
+  const referer = `${FLVTO_ORIGIN}/button?url=${encodeURIComponent(targetUrl)}&fileType=mp3`;
+
+  for (let attempt = 0; attempt < maxPolls; attempt++) {
+    const conv = await fetch(FLVTO_URL, {
+      method: "POST",
+      headers: {
+        "user-agent": WEB_UA,
+        "content-type": "application/json",
+        origin: FLVTO_ORIGIN,
+        referer
+      },
+      body: JSON.stringify({ id: videoId, fileType: "mp3" }),
+      signal: AbortSignal.timeout(12_000)
+    });
+    if (!conv.ok) throw new Error(`flvto HTTP ${conv.status}`);
+    const data = await conv.json();
+    const link = String(data?.link || data?.downloadUrl || "").trim();
+
+    if (link) {
+      const declaredSize = Number(data?.filesize) || 0;
+      if (declaredSize > 0 && declaredSize > maxBytes) {
+        throw new Error(`stream too large (${tone.bytes(declaredSize)} > ${tone.bytes(maxBytes)}).`);
+      }
+      const dl = await fetch(link, {
+        headers: { "user-agent": WEB_UA },
+        signal: AbortSignal.timeout(25_000)
+      });
+      if (!dl.ok) throw new Error(`flvto dl HTTP ${dl.status}`);
+      const ct = String(dl.headers?.get?.("content-type") || "").toLowerCase();
+      if (ct.includes("text/html") || ct.includes("application/json")) {
+        throw new Error("flvto returned non-audio payload");
+      }
+      const buf = Buffer.from(await dl.arrayBuffer());
+      if (!buf.length) throw new Error("flvto returned empty audio");
+      if (buf.subarray(0, 16).toString("utf8").trimStart().startsWith("<")) {
+        throw new Error("flvto returned HTML instead of audio");
+      }
+      if (buf.length > maxBytes) {
+        throw new Error(`stream too large (${tone.bytes(buf.length)} > ${tone.bytes(maxBytes)}).`);
+      }
+      return {
+        buf,
+        download_url: link,
+        title: String(data?.title || title),
+        mimetype: "audio/mpeg",
+        ext: "mp3",
+        seconds: Math.round(Number(data?.duration) || 0),
+        source: "flvto"
+      };
+    }
+
+    const status = String(data?.status || "").toLowerCase();
+    if (["processing", "queued", "pending"].includes(status) && attempt + 1 < maxPolls) {
+      if (pollDelayMs > 0) await new Promise((r) => setTimeout(r, pollDelayMs));
+      continue;
+    }
+    throw new Error(`flvto no link (${data?.msg || data?.status || "unknown"})`);
+  }
+
+  throw new Error("flvto conversion timed out");
+}
+
 export async function scrapeYtAudio(videoId, title = "audio", opts = {}) {
   const authHeaders = await readYoutubeAuth(opts.cookiesFile || "");
-  const res = await fetchYoutubeStream(videoId, {
-    wantVideo: false,
-    authHeaders,
-    proxyUrl: opts.proxyUrl || ""
-  });
-  return {
-    buf: res.buf,
-    download_url: res.download_url,
-    title: res.title || title,
-    mimetype: res.mimetype,
-    ext: res.ext,
-    seconds: res.seconds,
-    source: "youtube.com"
+  const proxyUrl = opts.proxyUrl || "";
+  const maxBytes = opts.maxBytes || 64 * 1024 * 1024;
+  const preferDirect = Boolean(proxyUrl) || Object.keys(authHeaders).length > 0;
+
+  const tryFlvto = () =>
+    fetchFlvtoAudio(videoId, title, {
+      maxBytes,
+      pollDelayMs: opts.pollDelayMs,
+      maxPolls: opts.maxPolls
+    });
+  const tryDirect = async () => {
+    const res = await fetchYoutubeStream(videoId, {
+      wantVideo: false,
+      maxBytes,
+      authHeaders,
+      proxyUrl
+    });
+    return {
+      buf: res.buf,
+      download_url: res.download_url,
+      title: res.title || title,
+      mimetype: res.mimetype,
+      ext: res.ext,
+      seconds: res.seconds,
+      source: "youtube.com"
+    };
   };
+
+  const [primary, fallback] = preferDirect ? [tryDirect, tryFlvto] : [tryFlvto, tryDirect];
+  try {
+    return await primary();
+  } catch (err1) {
+    if (/too large/i.test(err1?.message || "")) throw err1;
+    try {
+      return await fallback();
+    } catch (err2) {
+      if (/too large/i.test(err2?.message || "")) throw err2;
+      throw new Error(`${err1.message} | ${err2.message}`);
+    }
+  }
 }
 
 export class YoutubeAdapter {
@@ -955,15 +1053,17 @@ export class YoutubeAdapter {
   #maxVideoBytes;
   #cookiesFile;
   #proxyUrl;
+  #pollDelayMs;
   #searchCache = new Map();
   #inflight = new Map();
 
-  constructor({ cacheDir, config, cookiesFile = "", proxyUrl = "" }) {
+  constructor({ cacheDir, config, cookiesFile = "", proxyUrl = "", pollDelayMs = FLVTO_POLL_MS }) {
     this.#dir = path.join(cacheDir, "eizo");
     this.#ttlMs = config.media.cacheTtlMs;
     this.#maxVideoBytes = config.media.maxVideoBytes;
     this.#cookiesFile = cookiesFile || config?.media?.ytCookiesFile || "";
     this.#proxyUrl = proxyUrl || config?.media?.ytProxyUrl || "";
+    this.#pollDelayMs = pollDelayMs;
   }
 
   #cacheKey(query, shortsOnly = false) {
@@ -981,8 +1081,7 @@ export class YoutubeAdapter {
     this.#searchCache.set(key, { items, at: Date.now() });
   }
 
-  peekSearch(query, { shortsOnly = false } = {}) {
-    const key = this.#cacheKey(query, shortsOnly);
+  #readSearchEntry(key) {
     if (!key) return null;
     const entry = this.#searchCache.get(key);
     if (!entry) return null;
@@ -991,6 +1090,17 @@ export class YoutubeAdapter {
       return null;
     }
     return entry.items;
+  }
+
+  peekSearch(query, { shortsOnly = false } = {}) {
+    const key = this.#cacheKey(query, shortsOnly);
+    const direct = this.#readSearchEntry(key);
+    if (direct) return direct;
+    const id = parseYoutubeId(query);
+    if (id && !isYoutubeShortUrl(query)) {
+      return this.#readSearchEntry(normKey(id));
+    }
+    return null;
   }
 
   async search(query, limit = 5, { shortsOnly = false } = {}) {
@@ -1079,7 +1189,9 @@ export class YoutubeAdapter {
     if (!pending) {
       pending = scrapeYtAudio(videoId, title, {
         cookiesFile: this.#cookiesFile,
-        proxyUrl: this.#proxyUrl
+        proxyUrl: this.#proxyUrl,
+        maxBytes: this.#maxVideoBytes,
+        pollDelayMs: this.#pollDelayMs
       })
         .then((res) => {
           void this.#saveDisk(path.join(this.#dir, `${stem}.${res.ext}`), res.buf);
@@ -1089,7 +1201,7 @@ export class YoutubeAdapter {
             ext: res.ext,
             seconds: res.seconds,
             cached: false,
-            source: "youtube.com"
+            source: res.source || "youtube.com"
           };
         })
         .finally(() => {

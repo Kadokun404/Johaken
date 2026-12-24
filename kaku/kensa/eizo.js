@@ -246,6 +246,9 @@ test("play uses 3-layer cache (cold youtubei.googleapis.com -> instant WA relay 
       assert.match(s, /[?&]cpn=[A-Za-z0-9_-]{16}/);
       return new Response(audioBytes, { status: 200 });
     }
+    if (blockPlayer && s.includes("ht.flvto.online/converter")) {
+      return new Response("", { status: 503 });
+    }
     throw new Error(`unexpected third-party fetch: ${s}`);
   };
 
@@ -348,6 +351,9 @@ test("YoutubeAdapter downloads large audio in parallel &range= chunks, falls bac
       }
       const [start, end] = range.split("-").map(Number);
       return new Response(payload.subarray(start, end + 1), { status: 200 });
+    }
+    if (s.includes("ht.flvto.online/converter")) {
+      return new Response("", { status: 503 });
     }
     throw new Error(`unexpected fetch: ${s}`);
   };
@@ -637,6 +643,178 @@ test("YoutubeAdapter rewrites youtubei and googlevideo URLs via YT_PROXY_URL pre
     assert.equal(res.buffer.toString(), "relayed-audio");
     assert.ok(seenUrls.some((u) => decodeURIComponent(u).includes("youtubei/v1/player")));
     assert.ok(seenUrls.some((u) => decodeURIComponent(u).includes("googlevideo.com/videoplayback")));
+  } finally {
+    globalThis.fetch = origFetch;
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("play uses flvto MP3 provider by default (with processing poll) and 3-layer instant/disk cache", async () => {
+  const origFetch = globalThis.fetch;
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yzk-yt-flvto-"));
+  const mp3Bytes = Buffer.from("ID3-mp3-audio-payload");
+  let fetchCalls = 0;
+  let flvtoPolls = 0;
+  let dlCalls = 0;
+
+  globalThis.fetch = async (url, init = {}) => {
+    fetchCalls++;
+    const s = String(url);
+    if (s.includes("youtube.com/youtubei/v1/search")) {
+      return Response.json({
+        contents: {
+          twoColumnSearchResultsRenderer: {
+            primaryContents: {
+              sectionListRenderer: {
+                contents: [
+                  {
+                    itemSectionRenderer: {
+                      contents: [
+                        {
+                          videoRenderer: {
+                            videoId: "5DVbgd-c3m8",
+                            title: { runs: [{ text: "Feby Putri - Bernaung" }] },
+                            ownerText: { runs: [{ text: "Feby Putri" }] },
+                            lengthText: { simpleText: "3:16" }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      });
+    }
+    if (s === "https://ht.flvto.online/converter") {
+      flvtoPolls++;
+      const body = JSON.parse(String(init.body || "{}"));
+      assert.equal(body.id, "5DVbgd-c3m8");
+      assert.equal(body.fileType, "mp3");
+      if (flvtoPolls === 1) {
+        return Response.json({ status: "processing", progress: 40, link: "" });
+      }
+      return Response.json({
+        status: "ok",
+        link: "https://iota.123tokyo.xyz/dl/track.mp3",
+        title: "Feby Putri - Bernaung",
+        duration: 196,
+        filesize: 64
+      });
+    }
+    if (s === "https://iota.123tokyo.xyz/dl/track.mp3") {
+      dlCalls++;
+      return new Response(mp3Bytes, {
+        status: 200,
+        headers: { "content-type": "audio/mpeg" }
+      });
+    }
+    throw new Error(`unexpected fetch: ${s}`);
+  };
+
+  try {
+    const yt = new YoutubeAdapter({
+      cacheDir: tmp,
+      pollDelayMs: 1,
+      config: { media: { cacheTtlMs: 60_000, maxVideoBytes: 64 * 1024 * 1024 } }
+    });
+
+    // 1. Cold run: searches youtube.com, polls flvto twice, downloads mp3 once, uploads once
+    const sock1 = makeSock();
+    await runPlay(sock1, yt, "bernaung");
+    assert.equal(flvtoPolls, 2);
+    assert.equal(dlCalls, 1);
+    assert.equal(sock1.uploads, 1);
+    const coldAudio = sock1.relayed.find((r) => r.message?.audioMessage)?.message?.audioMessage;
+    assert.ok(coldAudio);
+    assert.equal(coldAudio.mimetype, "audio/mpeg");
+
+    await new Promise((r) => setTimeout(r, 40));
+    const diskStat = await fs.stat(path.join(tmp, "eizo", "5DVbgd-c3m8.mp3"));
+    assert.equal(diskStat.size, mp3Bytes.length);
+
+    // 2. Hot repeat on same sock: 0 fetch, 0 upload, Instant footer tag, preserves audio/mpeg
+    fetchCalls = 0;
+    await runPlay(sock1, yt, "bernaung");
+    assert.equal(fetchCalls, 0);
+    assert.equal(sock1.uploads, 1);
+    const hotFooter =
+      sock1.relayed.filter((r) => r.message?.interactiveMessage).at(-1)?.message?.interactiveMessage?.footer?.text ||
+      "";
+    assert.match(hotFooter, /Instant/);
+    const hotAudio = sock1.relayed.filter((r) => r.message?.audioMessage).at(-1)?.message?.audioMessage;
+    assert.equal(hotAudio.mimetype, "audio/mpeg");
+
+    // 3. Simulated restart (new sock, same cacheDir): 0 fetch, 1 upload, Disk footer tag, audio/mpeg
+    const sock2 = makeSock();
+    fetchCalls = 0;
+    await runPlay(sock2, yt, "bernaung");
+    assert.equal(fetchCalls, 0);
+    assert.equal(sock2.uploads, 1);
+    const diskFooter =
+      sock2.relayed.filter((r) => r.message?.interactiveMessage).at(-1)?.message?.interactiveMessage?.footer?.text ||
+      "";
+    assert.match(diskFooter, /Disk/);
+    const diskAudio = sock2.relayed.find((r) => r.message?.audioMessage)?.message?.audioMessage;
+    assert.equal(diskAudio.mimetype, "audio/mpeg");
+  } finally {
+    globalThis.fetch = origFetch;
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("YoutubeAdapter falls back from direct youtubei to flvto when cookies/proxy hits LOGIN_REQUIRED", async () => {
+  const origFetch = globalThis.fetch;
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yzk-yt-fb-"));
+  const cookiesPath = path.join(tmp, "cookies.txt");
+  await fs.writeFile(cookiesPath, ".youtube.com\tTRUE\t/\tTRUE\t1999999999\tSAPISID\tsecret123\n", "utf8");
+  const mp3Bytes = Buffer.from("ID3-fallback-mp3");
+  let sawDirectPlayer = false;
+
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.includes("youtubei.googleapis.com/youtubei/v1/visitor_id")) {
+      return Response.json({ responseContext: { visitorData: "CgFallbackVisitor" } });
+    }
+    if (s.includes("youtubei.googleapis.com/youtubei/v1/player")) {
+      sawDirectPlayer = true;
+      return Response.json({
+        playabilityStatus: { status: "LOGIN_REQUIRED", reason: "Sign in to confirm you're not a bot" }
+      });
+    }
+    if (s === "https://ht.flvto.online/converter") {
+      return Response.json({
+        status: "ok",
+        link: "https://eta.123tokyo.xyz/dl/bernaung.mp3",
+        title: "Feby Putri - Bernaung",
+        duration: 196,
+        filesize: mp3Bytes.length
+      });
+    }
+    if (s === "https://eta.123tokyo.xyz/dl/bernaung.mp3") {
+      return new Response(mp3Bytes, {
+        status: 200,
+        headers: { "content-type": "audio/mpeg" }
+      });
+    }
+    throw new Error(`unexpected fetch: ${s}`);
+  };
+
+  try {
+    const yt = new YoutubeAdapter({
+      cacheDir: tmp,
+      cookiesFile: cookiesPath,
+      pollDelayMs: 1,
+      config: { media: { cacheTtlMs: 60_000, maxVideoBytes: 64 * 1024 * 1024 } }
+    });
+    const res = await yt.audio("5DVbgd-c3m8", "Bernaung");
+    assert.equal(sawDirectPlayer, true);
+    assert.equal(res.source, "flvto");
+    assert.equal(res.mimetype, "audio/mpeg");
+    assert.equal(res.ext, "mp3");
+    assert.equal(Buffer.compare(res.buffer, mp3Bytes), 0);
   } finally {
     globalThis.fetch = origFetch;
     await fs.rm(tmp, { recursive: true, force: true });

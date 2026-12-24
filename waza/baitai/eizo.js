@@ -33,9 +33,7 @@ const yuzuken = async (frame) => {
           frame.reply(meta, { head: "YouTube · Audio" }),
           frame.sendAudio(null, {
             cacheKey: hot.id,
-            mimetype: "audio/mp4",
-            seconds: hot.seconds || undefined,
-            fileName: `${hot.title}.m4a`
+            seconds: hot.seconds || undefined
           })
         ]);
         await frame.react("✅").catch(() => {});
@@ -113,11 +111,11 @@ yuzuken.meta = {
   id: "media.yt",
   name: "YouTube",
   cmd: ["play", "yt", "ytv", "ytmp4", "yts", "shorts"],
-  desc: "Fetch YouTube audio, HD MP4 video, or Shorts directly from youtube.com",
+  desc: "Search YouTube and download audio, HD MP4 video, or Shorts with instant cache",
   category: "media",
   usage: "{p}play <query | url> · {p}ytv <query | url> · {p}shorts <query | url>",
   guide: [
-    ["{p}play <query or url>", "Fetch M4A audio directly from youtube.com with instant repeat cache"],
+    ["{p}play <query or url>", "Download YouTube audio (MP3/M4A) with 3-layer instant cache"],
     ["{p}ytv <query or url>", "Fetch 720p HD MP4 video (muxed via ffmpeg, 360p fallback)"],
     ["{p}shorts <query or url>", "Search or download YouTube Shorts up to 1080p MP4"]
   ],
