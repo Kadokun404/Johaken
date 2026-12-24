@@ -12,35 +12,35 @@ import {
 import { quoteInfo, sendSurface } from "#hyomen/todoke.js";
 import { SheetBuilder } from "#hyomen/fuda.js";
 
-const AUDIO_CACHE_TTL_MS = 25 * 60 * 1000;
-const MAX_AUDIO_CACHE = 40;
-const sockAudioCache = new WeakMap();
+const MEDIA_CACHE_TTL_MS = 25 * 60 * 1000;
+const MAX_MEDIA_CACHE = 40;
+const sockMediaCache = new WeakMap();
 
-function getAudioEntry(sock, cacheKey) {
+function getMediaEntry(sock, cacheKey) {
   if (!sock || !cacheKey) return null;
-  const map = sockAudioCache.get(sock);
+  const map = sockMediaCache.get(sock);
   if (!map) return null;
   const entry = map.get(cacheKey);
   if (!entry) return null;
-  if (Date.now() - entry.at > AUDIO_CACHE_TTL_MS) {
+  if (Date.now() - entry.at > MEDIA_CACHE_TTL_MS) {
     map.delete(cacheKey);
     return null;
   }
   return entry;
 }
 
-function setAudioEntry(sock, cacheKey, audioMessage) {
-  if (!sock || !cacheKey || !audioMessage) return;
-  let map = sockAudioCache.get(sock);
+function setMediaEntry(sock, cacheKey, media) {
+  if (!sock || !cacheKey || !media) return;
+  let map = sockMediaCache.get(sock);
   if (!map) {
     map = new Map();
-    sockAudioCache.set(sock, map);
+    sockMediaCache.set(sock, map);
   }
   if (map.has(cacheKey)) map.delete(cacheKey);
-  while (map.size >= MAX_AUDIO_CACHE) {
+  while (map.size >= MAX_MEDIA_CACHE) {
     map.delete(map.keys().next().value);
   }
-  map.set(cacheKey, { audioMessage, at: Date.now() });
+  map.set(cacheKey, { media, at: Date.now() });
 }
 
 function matchesAdmin(roomMeta, candidates = []) {
@@ -162,23 +162,74 @@ export function createFrame({ rawMessage, sock, runtime, roomMeta = null }) {
       return sock.sendMessage(jid, { image, caption, ...opts }, { quoted: rawMessage });
     },
 
-    sendVideo(video, caption = "", opts = {}) {
-      return sock.sendMessage(jid, { video, caption, ...opts }, { quoted: rawMessage });
+    hasVideoCache(cacheKey) {
+      return Boolean(getMediaEntry(sock, `video:${cacheKey}`));
+    },
+
+    async sendVideo(video, caption = "", opts = {}) {
+      const { cacheKey = "", mimetype = "video/mp4", seconds, ...rest } = opts;
+      const storeKey = cacheKey ? `video:${cacheKey}` : "";
+
+      if (storeKey && typeof sock.relayMessage === "function") {
+        const cached = getMediaEntry(sock, storeKey);
+        if (cached) {
+          try {
+            const videoMessage = {
+              ...cached.media,
+              caption: String(caption || ""),
+              ...(seconds ? { seconds } : {})
+            };
+            const ctx = quoteInfo(rawMessage);
+            if (ctx) videoMessage.contextInfo = ctx;
+            return await sock.relayMessage(jid, { videoMessage }, {});
+          } catch {
+            sockMediaCache.get(sock)?.delete(storeKey);
+            if (!video) throw new Error("Cached video handle expired.");
+          }
+        }
+
+        if (video && typeof sock.waUploadToServer === "function") {
+          const mediaInput = {
+            video,
+            mimetype,
+            caption: String(caption || ""),
+            ...(seconds ? { seconds } : {})
+          };
+          const prepared = await prepareWAMessageMedia(mediaInput, {
+            upload: sock.waUploadToServer
+          });
+          if (prepared?.videoMessage) {
+            setMediaEntry(sock, storeKey, prepared.videoMessage);
+            const videoMessage = { ...prepared.videoMessage, caption: String(caption || "") };
+            const ctx = quoteInfo(rawMessage);
+            if (ctx) videoMessage.contextInfo = ctx;
+            return await sock.relayMessage(jid, { videoMessage }, {});
+          }
+        }
+      }
+
+      if (!video) throw new Error("Video buffer is required.");
+      return sock.sendMessage(
+        jid,
+        { video, caption, mimetype, ...(seconds ? { seconds } : {}), ...rest },
+        { quoted: rawMessage }
+      );
     },
 
     hasAudioCache(cacheKey) {
-      return Boolean(getAudioEntry(sock, cacheKey));
+      return Boolean(getMediaEntry(sock, `audio:${cacheKey}`));
     },
 
     async sendAudio(audio, opts = {}) {
       const { cacheKey = "", mimetype = "audio/mpeg", ptt = false, seconds, fileName, ...rest } = opts;
+      const storeKey = cacheKey ? `audio:${cacheKey}` : "";
 
-      if (cacheKey && typeof sock.relayMessage === "function") {
-        const cached = getAudioEntry(sock, cacheKey);
+      if (storeKey && typeof sock.relayMessage === "function") {
+        const cached = getMediaEntry(sock, storeKey);
         if (cached) {
           try {
             const audioMessage = {
-              ...cached.audioMessage,
+              ...cached.media,
               ptt: Boolean(ptt),
               ...(seconds ? { seconds } : {})
             };
@@ -186,7 +237,7 @@ export function createFrame({ rawMessage, sock, runtime, roomMeta = null }) {
             if (ctx) audioMessage.contextInfo = ctx;
             return await sock.relayMessage(jid, { audioMessage }, {});
           } catch {
-            sockAudioCache.get(sock)?.delete(cacheKey);
+            sockMediaCache.get(sock)?.delete(storeKey);
             if (!audio) throw new Error("Cached audio handle expired.");
           }
         }
@@ -202,7 +253,7 @@ export function createFrame({ rawMessage, sock, runtime, roomMeta = null }) {
             upload: sock.waUploadToServer
           });
           if (prepared?.audioMessage) {
-            setAudioEntry(sock, cacheKey, prepared.audioMessage);
+            setMediaEntry(sock, storeKey, prepared.audioMessage);
             const audioMessage = { ...prepared.audioMessage };
             const ctx = quoteInfo(rawMessage);
             if (ctx) audioMessage.contextInfo = ctx;

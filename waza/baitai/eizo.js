@@ -1,10 +1,12 @@
 import { tone } from "#hyomen/hibiki.js";
+import { isYoutubeShortUrl } from "#hashi/eizo.js";
 
-function buildMeta(item, cacheNote = "") {
+function buildMeta(item, { cacheNote = "", quality = "" } = {}) {
   const rows = [
     ["Title", item.title],
     ["Channel", item.channel],
     ...(item.duration ? [["Length", item.duration]] : []),
+    ...(quality ? [["Quality", quality]] : []),
     ["URL", item.url],
     ...(cacheNote ? [["Cache", cacheNote]] : [])
   ];
@@ -16,15 +18,16 @@ const yuzuken = async (frame) => {
     return frame.note(`Usage: ${frame.prefix}${frame.alias} <query or url>`);
   }
 
-  const isVideo = frame.alias === "ytv";
+  const isShortCmd = frame.alias === "yts" || frame.alias === "shorts";
+  const isVideo = isShortCmd || frame.alias === "ytv" || frame.alias === "ytmp4";
   const yt = frame.runtime.adapters.youtube;
 
-  if (!isVideo) {
-    const t0 = performance.now();
-    const hot = yt.peekSearch?.(frame.argText)?.[0];
-    if (hot && frame.hasAudioCache?.(hot.id)) {
+  const t0 = performance.now();
+  const hot = yt.peekSearch?.(frame.argText, { shortsOnly: isShortCmd })?.[0];
+  if (hot) {
+    if (!isVideo && frame.hasAudioCache?.(hot.id)) {
       const hitMs = Math.max(0.01, performance.now() - t0).toFixed(2);
-      const meta = buildMeta(hot, `Instant (${hitMs}ms)`);
+      const meta = buildMeta(hot, { cacheNote: `Instant (${hitMs}ms)` });
       try {
         await Promise.all([
           frame.reply(meta, { head: "YouTube · Audio" }),
@@ -41,12 +44,26 @@ const yuzuken = async (frame) => {
         // Stale WA media handle; fall through to disk/fetch path
       }
     }
+    if (isVideo && frame.hasVideoCache?.(hot.id)) {
+      const hitMs = Math.max(0.01, performance.now() - t0).toFixed(2);
+      const meta = buildMeta(hot, { cacheNote: `Instant (${hitMs}ms)` });
+      try {
+        await frame.sendVideo(null, meta, {
+          cacheKey: hot.id,
+          seconds: hot.seconds || undefined
+        });
+        await frame.react("✅").catch(() => {});
+        return;
+      } catch {
+        // Stale WA media handle; fall through to disk/fetch path
+      }
+    }
   }
 
   void frame.react("⏳").catch(() => {});
   let item;
   try {
-    item = (await yt.search(frame.argText, 1))[0];
+    item = (await yt.search(frame.argText, 1, { shortsOnly: isShortCmd }))[0];
   } catch (err) {
     await frame.react("❌").catch(() => {});
     return frame.err(`Search failed: ${err.message}`);
@@ -57,10 +74,19 @@ const yuzuken = async (frame) => {
   }
 
   try {
-    const file = isVideo ? await yt.video(item.url) : await yt.audio(item.url, item.title);
-    const meta = buildMeta(item, file.cached ? "Disk" : "");
+    const isShort = isShortCmd || isYoutubeShortUrl(frame.argText) || Boolean(item.isShort);
+    const file = isVideo
+      ? await yt.video(item.url, { isShort })
+      : await yt.audio(item.url, item.title);
+    const meta = buildMeta(item, {
+      cacheNote: file.cached ? "Disk" : "",
+      quality: isVideo ? file.quality || "" : ""
+    });
     if (isVideo) {
-      await frame.sendVideo(file.buffer, meta);
+      await frame.sendVideo(file.buffer, meta, {
+        cacheKey: item.id,
+        seconds: file.seconds || item.seconds || undefined
+      });
     } else {
       const ext = file.ext || (file.mimetype === "audio/mp4" ? "m4a" : "mp3");
       await Promise.all([
@@ -86,15 +112,20 @@ yuzuken.menu = true;
 yuzuken.meta = {
   id: "media.yt",
   name: "YouTube",
-  cmd: ["play", "yt", "ytv"],
-  desc: "Search and fetch YouTube audio or video directly from youtube.com",
+  cmd: ["play", "yt", "ytv", "ytmp4", "yts", "shorts"],
+  desc: "Fetch YouTube audio, HD MP4 video, or Shorts directly from youtube.com",
   category: "media",
-  usage: "{p}play <query | url> · {p}ytv <query | url>",
+  usage: "{p}play <query | url> · {p}ytv <query | url> · {p}shorts <query | url>",
   guide: [
-    ["{p}play <query or url>", "Fetch audio directly from youtube.com with instant repeat cache"],
-    ["{p}ytv <query or url>", "Fetch MP4 video directly from youtube.com"]
+    ["{p}play <query or url>", "Fetch M4A audio directly from youtube.com with instant repeat cache"],
+    ["{p}ytv <query or url>", "Fetch 720p HD MP4 video (muxed via ffmpeg, 360p fallback)"],
+    ["{p}shorts <query or url>", "Search or download YouTube Shorts up to 1080p MP4"]
   ],
-  examples: ["{p}play lofi beats", "{p}ytv https://youtu.be/dQw4w9WgXcQ"]
+  examples: [
+    "{p}play lofi beats",
+    "{p}ytv https://youtu.be/dQw4w9WgXcQ",
+    "{p}shorts funny cat"
+  ]
 };
 yuzuken.policy = { cooldownMs: 3000 };
 

@@ -51,7 +51,8 @@ export function readConfig(env = process.env) {
     media: {
       maxVideoBytes: 64 * 1024 * 1024,
       cacheTtlMs: 7 * 24 * 60 * 60 * 1000,
-      ytCookiesFile: env.YT_COOKIES_FILE?.trim() || ""
+      ytCookiesFile: env.YT_COOKIES_FILE?.trim() || "",
+      ytProxyUrl: env.YT_PROXY_URL?.trim() || ""
     }
   };
 }

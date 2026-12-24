@@ -1,9 +1,20 @@
+import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
+import http from "node:http";
+import https from "node:https";
+import os from "node:os";
 import path from "node:path";
+import tls from "node:tls";
+import { promisify } from "node:util";
 import { tone } from "#hyomen/hibiki.js";
 
-const YT_ID_RE = /(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i;
+const execFileAsync = promisify(execFile);
+
+const YT_URL_RE = /https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)\/[^\s<>()]+/i;
+const YT_PATH_ID_RE = /\/(?:shorts|live|embed|v)\/([A-Za-z0-9_-]{11})(?:[/?#]|$)/i;
+const YT_SHORT_RE = /https?:\/\/(?:www\.|m\.)?youtube\.com\/shorts\/[A-Za-z0-9_-]{11}(?:[/?#]|$)/i;
+const YT_FALLBACK_RE = /(?:(?:www\.|m\.|music\.)?youtube\.com\/(?:watch\?(?:[^#\s]*&)?v=|shorts\/|live\/|embed\/|v\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i;
 const SEARCH_URL = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false";
 const VISITOR_URL = "https://youtubei.googleapis.com/youtubei/v1/visitor_id?prettyPrint=false";
 const PLAYER_URL = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false";
@@ -63,7 +74,7 @@ const PLAYER_CLIENTS = Object.freeze({
 });
 
 const AUDIO_CLIENT_ORDER = Object.freeze([PLAYER_CLIENTS.VISIONOS, PLAYER_CLIENTS.ANDROID_VR, PLAYER_CLIENTS.IOS]);
-const VIDEO_CLIENT_ORDER = Object.freeze([PLAYER_CLIENTS.ANDROID_VR, PLAYER_CLIENTS.VISIONOS, PLAYER_CLIENTS.IOS]);
+const VIDEO_CLIENT_ORDER = Object.freeze([PLAYER_CLIENTS.VISIONOS, PLAYER_CLIENTS.ANDROID_VR, PLAYER_CLIENTS.IOS]);
 
 const VISITOR_TTL_MS = 6 * 60 * 60 * 1000;
 const CHUNK_BYTES = 512 * 1024;
@@ -95,10 +106,191 @@ function parseDurationSec(str) {
   return parts.reduce((acc, n) => acc * 60 + n, 0);
 }
 
+export function isYoutubeShortUrl(input) {
+  return YT_SHORT_RE.test(String(input || ""));
+}
+
 export function parseYoutubeId(input) {
   const s = String(input || "").trim();
   if (/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
-  return s.match(YT_ID_RE)?.[1] || null;
+
+  const urlMatch = s.match(YT_URL_RE)?.[0];
+  if (urlMatch) {
+    try {
+      const u = new URL(urlMatch);
+      const host = u.hostname.toLowerCase().replace(/^(?:www\.|m\.|music\.)/, "");
+      if (host === "youtu.be") {
+        const seg = u.pathname.split("/").filter(Boolean)[0] || "";
+        if (/^[A-Za-z0-9_-]{11}$/.test(seg)) return seg;
+      } else if (host === "youtube.com") {
+        const v = u.searchParams.get("v") || "";
+        if (/^[A-Za-z0-9_-]{11}$/.test(v)) return v;
+        const pm = u.pathname.match(YT_PATH_ID_RE)?.[1];
+        if (pm) return pm;
+      }
+    } catch {
+      // Fall through to regex extraction
+    }
+  }
+
+  return s.match(YT_FALLBACK_RE)?.[1] || null;
+}
+
+function openProxyTunnel(proxyUrl, targetHost, targetPort, signal) {
+  return new Promise((resolve, reject) => {
+    const p = new URL(proxyUrl);
+    const isTlsProxy = p.protocol === "https:";
+    const mod = isTlsProxy ? https : http;
+    const headers = { Host: `${targetHost}:${targetPort}` };
+    if (p.username || p.password) {
+      const creds = `${decodeURIComponent(p.username)}:${decodeURIComponent(p.password)}`;
+      headers["Proxy-Authorization"] = `Basic ${Buffer.from(creds).toString("base64")}`;
+    }
+
+    const req = mod.request({
+      host: p.hostname,
+      port: p.port || (isTlsProxy ? 443 : 80),
+      method: "CONNECT",
+      path: `${targetHost}:${targetPort}`,
+      headers
+    });
+
+    const onAbort = () => {
+      req.destroy(signal?.reason || new Error("proxy tunnel aborted"));
+    };
+    if (signal) {
+      if (signal.aborted) return reject(signal.reason || new Error("proxy tunnel aborted"));
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    req.once("connect", (res, socket) => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+      if (res.statusCode !== 200) {
+        socket.destroy();
+        return reject(new Error(`proxy CONNECT HTTP ${res.statusCode}`));
+      }
+      resolve(socket);
+    });
+    req.once("error", (err) => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+      reject(err);
+    });
+    req.end();
+  });
+}
+
+async function tunnelFetch(url, init = {}, proxyUrl, redirects = 0) {
+  const target = new URL(url);
+  if (target.protocol !== "https:") {
+    return fetch(url, init);
+  }
+  const port = Number(target.port) || 443;
+  const rawSocket = await openProxyTunnel(proxyUrl, target.hostname, port, init.signal);
+  const tlsSocket = tls.connect({ socket: rawSocket, servername: target.hostname });
+
+  return new Promise((resolve, reject) => {
+    const reqHeaders = {};
+    if (init.headers) {
+      for (const [k, v] of new Headers(init.headers).entries()) reqHeaders[k] = v;
+    }
+    const bodyBuf =
+      init.body == null ? null : Buffer.isBuffer(init.body) ? init.body : Buffer.from(String(init.body));
+    if (bodyBuf && !reqHeaders["content-length"]) {
+      reqHeaders["content-length"] = String(bodyBuf.length);
+    }
+
+    const req = https.request(
+      {
+        hostname: target.hostname,
+        port,
+        path: `${target.pathname}${target.search}`,
+        method: init.method || "GET",
+        headers: reqHeaders,
+        createConnection: () => tlsSocket
+      },
+      (res) => {
+        const status = res.statusCode || 0;
+        const location = res.headers.location;
+        if (location && [301, 302, 303, 307, 308].includes(status) && redirects < 5) {
+          res.resume();
+          const nextUrl = new URL(location, target).toString();
+          const nextInit = status === 303 ? { ...init, method: "GET", body: undefined } : init;
+          resolve(tunnelFetch(nextUrl, nextInit, proxyUrl, redirects + 1));
+          return;
+        }
+
+        const headers = new Headers();
+        for (const [k, v] of Object.entries(res.headers)) {
+          if (Array.isArray(v)) {
+            for (const item of v) headers.append(k, item);
+          } else if (v !== undefined) {
+            headers.set(k, v);
+          }
+        }
+
+        let bufPromise = null;
+        const readBuffer = () => {
+          if (!bufPromise) {
+            bufPromise = new Promise((resBuf, rejBuf) => {
+              const chunks = [];
+              res.on("data", (c) => chunks.push(c));
+              res.once("end", () => resBuf(Buffer.concat(chunks)));
+              res.once("error", rejBuf);
+            });
+          }
+          return bufPromise;
+        };
+
+        resolve({
+          ok: status >= 200 && status < 300,
+          status,
+          headers,
+          async arrayBuffer() {
+            const b = await readBuffer();
+            return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+          },
+          async json() {
+            const b = await readBuffer();
+            return JSON.parse(b.toString("utf8"));
+          }
+        });
+      }
+    );
+
+    const onAbort = () => {
+      req.destroy(init.signal?.reason || new Error("proxy request aborted"));
+    };
+    if (init.signal) {
+      if (init.signal.aborted) {
+        tlsSocket.destroy();
+        return reject(init.signal.reason || new Error("proxy request aborted"));
+      }
+      init.signal.addEventListener("abort", onAbort, { once: true });
+      req.once("close", () => init.signal.removeEventListener("abort", onAbort));
+    }
+
+    req.once("error", (err) => {
+      tlsSocket.destroy();
+      reject(err);
+    });
+    if (bodyBuf) req.write(bodyBuf);
+    req.end();
+  });
+}
+
+async function ytFetch(url, init = {}, proxyUrl = "") {
+  const proxy = String(proxyUrl || "").trim();
+  if (!proxy) return fetch(url, init);
+  if (proxy.includes("{url}") || proxy.endsWith("=")) {
+    const rewritten = proxy.includes("{url}")
+      ? proxy.replace("{url}", encodeURIComponent(url))
+      : `${proxy}${encodeURIComponent(url)}`;
+    return fetch(rewritten, init);
+  }
+  if (/^https?:\/\//i.test(proxy)) {
+    return tunnelFetch(url, init, proxy);
+  }
+  return fetch(url, init);
 }
 
 export function parseYoutubeCookies(rawText) {
@@ -160,85 +352,152 @@ async function readYoutubeAuth(cookiesFile) {
   }
 }
 
-function collectVideoRenderers(node, out = [], limit = 10) {
-  if (!node || typeof node !== "object" || out.length >= limit) return out;
-  if (Array.isArray(node)) {
-    for (const item of node) {
-      collectVideoRenderers(item, out, limit);
-      if (out.length >= limit) break;
-    }
-    return out;
-  }
-  if (node.videoRenderer?.videoId) {
-    out.push(node.videoRenderer);
-    if (out.length >= limit) return out;
-  }
-  for (const val of Object.values(node)) {
-    if (val && typeof val === "object") {
-      collectVideoRenderers(val, out, limit);
-      if (out.length >= limit) break;
-    }
-  }
-  return out;
-}
-
-async function searchYoutubeDirect(query, limit = 5, authHeaders = {}) {
-  const res = await fetch(SEARCH_URL, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "user-agent": WEB_UA,
-      ...authHeaders
-    },
-    body: JSON.stringify({
-      context: {
-        client: { clientName: "WEB", clientVersion: "2.20260623.01.00", hl: "en", gl: "US" }
-      },
-      query: String(query || "").trim(),
-      params: "EgIQAQ%3D%3D"
-    }),
-    signal: AbortSignal.timeout(8_000)
-  });
-  if (!res.ok) throw new Error(`youtube.com search HTTP ${res.status}`);
-  const json = await res.json();
-
-  const sections =
-    json?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
-  let renderers = [];
-  for (const sec of sections) {
-    for (const row of sec?.itemSectionRenderer?.contents || []) {
-      if (row?.videoRenderer?.videoId) {
-        renderers.push(row.videoRenderer);
-        if (renderers.length >= limit) break;
-      }
-    }
-    if (renderers.length >= limit) break;
-  }
-  if (!renderers.length) {
-    renderers = collectVideoRenderers(json, [], limit);
-  }
-
-  return renderers.slice(0, limit).map((v) => {
+function normalizeRendererItem(node) {
+  if (node?.videoRenderer?.videoId) {
+    const v = node.videoRenderer;
     const id = v.videoId;
     const duration = v.lengthText?.simpleText || "0:00";
+    const navUrl = v.navigationEndpoint?.commandMetadata?.webCommandMetadata?.url || "";
+    const isShort = navUrl.startsWith("/shorts/");
     return {
       id,
       title: v.title?.runs?.map((r) => r.text).join("") || v.title?.simpleText || id,
       channel: v.ownerText?.runs?.[0]?.text || v.longBylineText?.runs?.[0]?.text || "youtube",
       duration,
       seconds: parseDurationSec(duration),
-      url: `https://www.youtube.com/watch?v=${id}`,
+      isShort,
+      url: isShort ? `https://www.youtube.com/shorts/${id}` : `https://www.youtube.com/watch?v=${id}`,
       thumbnail: v.thumbnail?.thumbnails?.at(-1)?.url || `https://i.ytimg.com/vi/${id}/hqdefault.jpg`
     };
-  });
+  }
+  if (node?.reelItemRenderer?.videoId) {
+    const r = node.reelItemRenderer;
+    const id = r.videoId;
+    return {
+      id,
+      title: r.headline?.simpleText || r.headline?.runs?.map((x) => x.text).join("") || id,
+      channel: r.navigationEndpoint?.reelWatchEndpoint?.overlay?.reelPlayerOverlayRenderer?.reelPlayerHeaderSupportedRenderers?.reelPlayerHeaderRenderer?.channelTitleText?.simpleText || "youtube",
+      duration: "",
+      seconds: 0,
+      isShort: true,
+      url: `https://www.youtube.com/shorts/${id}`,
+      thumbnail: r.thumbnail?.thumbnails?.at(-1)?.url || `https://i.ytimg.com/vi/${id}/hqdefault.jpg`
+    };
+  }
+  const sl = node?.shortsLockupViewModel;
+  const slId = sl?.onTap?.innertubeCommand?.reelWatchEndpoint?.videoId;
+  if (slId) {
+    return {
+      id: slId,
+      title: sl.overlayMetadata?.primaryText?.content || sl.accessibilityText || slId,
+      channel: sl.overlayMetadata?.secondaryText?.content || "youtube",
+      duration: "",
+      seconds: 0,
+      isShort: true,
+      url: `https://www.youtube.com/shorts/${slId}`,
+      thumbnail:
+        sl.thumbnail?.sources?.at(-1)?.url ||
+        sl.onTap?.innertubeCommand?.reelWatchEndpoint?.thumbnail?.thumbnails?.at(-1)?.url ||
+        `https://i.ytimg.com/vi/${slId}/hqdefault.jpg`
+    };
+  }
+  return null;
 }
 
-async function fetchOembed(videoId) {
-  const url = `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`;
-  const res = await fetch(url, {
-    headers: { "user-agent": WEB_UA },
-    signal: AbortSignal.timeout(5_000)
-  });
+function collectVideoRenderers(node, out = [], seen = new Set(), limit = 15) {
+  if (!node || typeof node !== "object" || out.length >= limit) return out;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      collectVideoRenderers(item, out, seen, limit);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+  const normalized = normalizeRendererItem(node);
+  if (normalized && !seen.has(normalized.id)) {
+    seen.add(normalized.id);
+    out.push(normalized);
+    if (out.length >= limit) return out;
+  }
+  for (const val of Object.values(node)) {
+    if (val && typeof val === "object") {
+      collectVideoRenderers(val, out, seen, limit);
+      if (out.length >= limit) break;
+    }
+  }
+  return out;
+}
+
+async function searchYoutubeDirect(query, limit = 5, authHeaders = {}, { shortsOnly = false, proxyUrl = "" } = {}) {
+  const cleanQuery = String(query || "").trim();
+  const effectiveQuery =
+    shortsOnly && !/#shorts\b/i.test(cleanQuery) ? `${cleanQuery} #shorts` : cleanQuery;
+  const res = await ytFetch(
+    SEARCH_URL,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "user-agent": WEB_UA,
+        ...authHeaders
+      },
+      body: JSON.stringify({
+        context: {
+          client: { clientName: "WEB", clientVersion: "2.20260623.01.00", hl: "en", gl: "US" }
+        },
+        query: effectiveQuery,
+        ...(shortsOnly ? {} : { params: "EgIQAQ%3D%3D" })
+      }),
+      signal: AbortSignal.timeout(8_000)
+    },
+    proxyUrl
+  );
+  if (!res.ok) throw new Error(`youtube.com search HTTP ${res.status}`);
+  const json = await res.json();
+
+  const maxScan = shortsOnly ? Math.max(limit * 3, 15) : limit;
+  const items = [];
+  const seen = new Set();
+  const sections =
+    json?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
+  if (!shortsOnly) {
+    for (const sec of sections) {
+      for (const row of sec?.itemSectionRenderer?.contents || []) {
+        const item = normalizeRendererItem(row);
+        if (item && !seen.has(item.id)) {
+          seen.add(item.id);
+          items.push(item);
+          if (items.length >= maxScan) break;
+        }
+      }
+      if (items.length >= maxScan) break;
+    }
+  }
+  if (!items.length) {
+    collectVideoRenderers(json, items, seen, maxScan);
+  }
+
+  if (shortsOnly) {
+    const preferred = items.filter((item) => item.isShort || (item.seconds > 0 && item.seconds <= 90));
+    const rest = items.filter((item) => !item.isShort && !(item.seconds > 0 && item.seconds <= 90));
+    return [...preferred, ...rest].slice(0, limit);
+  }
+  return items.slice(0, limit);
+}
+
+async function fetchOembed(videoId, { isShort = false, proxyUrl = "" } = {}) {
+  const pageUrl = isShort
+    ? `https://www.youtube.com/shorts/${videoId}`
+    : `https://www.youtube.com/watch?v=${videoId}`;
+  const url = `https://www.youtube.com/oembed?url=${encodeURIComponent(pageUrl)}&format=json`;
+  const res = await ytFetch(
+    url,
+    {
+      headers: { "user-agent": WEB_UA },
+      signal: AbortSignal.timeout(5_000)
+    },
+    proxyUrl
+  );
   if (!res.ok) throw new Error(`youtube.com oembed HTTP ${res.status}`);
   const data = await res.json();
   return {
@@ -247,7 +506,8 @@ async function fetchOembed(videoId) {
     channel: data?.author_name || "youtube",
     duration: "",
     seconds: 0,
-    url: `https://www.youtube.com/watch?v=${videoId}`,
+    isShort,
+    url: pageUrl,
     thumbnail: data?.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
   };
 }
@@ -256,23 +516,27 @@ function makeCpn() {
   return crypto.randomBytes(12).toString("base64url").slice(0, 16);
 }
 
-async function getVisitorData(client) {
+async function getVisitorData(client, proxyUrl = "") {
   const cached = visitorCache.get(client.name);
   if (cached && Date.now() - cached.at < VISITOR_TTL_MS) {
     return cached.value;
   }
   try {
-    const res = await fetch(VISITOR_URL, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "user-agent": client.ua,
-        "x-youtube-client-name": client.id,
-        "x-youtube-client-version": client.ver
+    const res = await ytFetch(
+      VISITOR_URL,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "user-agent": client.ua,
+          "x-youtube-client-name": client.id,
+          "x-youtube-client-version": client.ver
+        },
+        body: JSON.stringify({ context: { client: client.ctx } }),
+        signal: AbortSignal.timeout(5_000)
       },
-      body: JSON.stringify({ context: { client: client.ctx } }),
-      signal: AbortSignal.timeout(5_000)
-    });
+      proxyUrl
+    );
     if (!res.ok) return "";
     const json = await res.json();
     const value = String(json?.responseContext?.visitorData || "").trim();
@@ -288,17 +552,24 @@ function appendParam(url, key, value) {
   return `${url}${sep}${key}=${encodeURIComponent(value)}`;
 }
 
-async function downloadStream(rawUrl, { ua, contentLength = 0, maxBytes = 64 * 1024 * 1024, cpn = "" } = {}) {
+async function downloadStream(
+  rawUrl,
+  { ua, contentLength = 0, maxBytes = 64 * 1024 * 1024, cpn = "", proxyUrl = "" } = {}
+) {
   const streamUrl = cpn && !/[?&]cpn=/.test(rawUrl) ? appendParam(rawUrl, "cpn", cpn) : rawUrl;
   if (contentLength > 0 && contentLength > maxBytes) {
     throw new Error(`stream too large (${tone.bytes(contentLength)} > ${tone.bytes(maxBytes)}).`);
   }
 
   if (contentLength > CHUNK_BYTES) {
-    const r0 = await fetch(appendParam(streamUrl, "range", `0-${CHUNK_BYTES - 1}`), {
-      headers: { "user-agent": ua },
-      signal: AbortSignal.timeout(15_000)
-    });
+    const r0 = await ytFetch(
+      appendParam(streamUrl, "range", `0-${CHUNK_BYTES - 1}`),
+      {
+        headers: { "user-agent": ua },
+        signal: AbortSignal.timeout(15_000)
+      },
+      proxyUrl
+    );
     if (!r0.ok) return { ok: false, status: r0.status };
     const first = Buffer.from(await r0.arrayBuffer());
     if (!first.length) return { ok: false, status: r0.status };
@@ -321,10 +592,14 @@ async function downloadStream(rawUrl, { ua, contentLength = 0, maxBytes = 64 * 1
       while (!failed && nextIdx < ranges.length) {
         const idx = nextIdx++;
         const [s, e] = ranges[idx];
-        const r = await fetch(appendParam(streamUrl, "range", `${s}-${e}`), {
-          headers: { "user-agent": ua },
-          signal: AbortSignal.timeout(20_000)
-        });
+        const r = await ytFetch(
+          appendParam(streamUrl, "range", `${s}-${e}`),
+          {
+            headers: { "user-agent": ua },
+            signal: AbortSignal.timeout(20_000)
+          },
+          proxyUrl
+        );
         if (!r.ok) {
           failed = { ok: false, status: r.status };
           return;
@@ -349,10 +624,14 @@ async function downloadStream(rawUrl, { ua, contentLength = 0, maxBytes = 64 * 1
     return { ok: true, buf };
   }
 
-  const dl = await fetch(streamUrl, {
-    headers: { "user-agent": ua },
-    signal: AbortSignal.timeout(25_000)
-  });
+  const dl = await ytFetch(
+    streamUrl,
+    {
+      headers: { "user-agent": ua },
+      signal: AbortSignal.timeout(25_000)
+    },
+    proxyUrl
+  );
   if (!dl.ok) return { ok: false, status: dl.status };
   const buf = Buffer.from(await dl.arrayBuffer());
   if (!buf.length) return { ok: false, status: dl.status };
@@ -393,13 +672,98 @@ function pickVideoFormat(formats = [], maxBytes = 64 * 1024 * 1024) {
     url: chosen.url,
     mimetype: "video/mp4",
     ext: "mp4",
+    height: Number(chosen.height) || 360,
     contentLength: Number(chosen.contentLength) || 0
   };
 }
 
+function pickAdaptiveVideoPair(adaptive = [], maxBytes = 64 * 1024 * 1024, { maxHeight = 720 } = {}) {
+  const mp4Audios = adaptive.filter(
+    (f) => typeof f?.url === "string" && /^audio\/mp4/i.test(f.mimeType || "")
+  );
+  if (!mp4Audios.length) return null;
+  mp4Audios.sort((a, b) => {
+    const aOk = Number(/mp4a/i.test(a.mimeType || "")) * 2 + Number((a.bitrate || 0) <= 160_000);
+    const bOk = Number(/mp4a/i.test(b.mimeType || "")) * 2 + Number((b.bitrate || 0) <= 160_000);
+    return bOk - aOk || (b.bitrate || 0) - (a.bitrate || 0);
+  });
+  const audio = mp4Audios[0];
+  const audioLen = Number(audio.contentLength) || 0;
+
+  const videos = adaptive.filter(
+    (f) =>
+      typeof f?.url === "string" &&
+      /^video\/mp4/i.test(f.mimeType || "") &&
+      /avc1/i.test(f.mimeType || "") &&
+      (Number(f.contentLength) || 0) + audioLen <= maxBytes
+  );
+  if (!videos.length) return null;
+
+  const withinCap = videos.filter((v) => (Number(v.height) || 0) <= maxHeight);
+  let video;
+  if (withinCap.length) {
+    withinCap.sort((a, b) => (Number(b.height) || 0) - (Number(a.height) || 0) || (b.bitrate || 0) - (a.bitrate || 0));
+    video = withinCap[0];
+  } else {
+    videos.sort(
+      (a, b) =>
+        (Number(a.contentLength) || 0) - (Number(b.contentLength) || 0) ||
+        (Number(a.height) || 0) - (Number(b.height) || 0)
+    );
+    video = videos[0];
+  }
+
+  const height = Number(video.height) || 0;
+  return {
+    video: { url: video.url, contentLength: Number(video.contentLength) || 0, height },
+    audio: { url: audio.url, contentLength: audioLen },
+    quality: height ? `${height}p` : "hd"
+  };
+}
+
+export async function muxMp4(videoBuf, audioBuf, maxBytes = 64 * 1024 * 1024) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "yzk-mux-"));
+  const vPath = path.join(dir, "v.mp4");
+  const aPath = path.join(dir, "a.m4a");
+  const outPath = path.join(dir, "out.mp4");
+  try {
+    await Promise.all([fs.writeFile(vPath, videoBuf), fs.writeFile(aPath, audioBuf)]);
+    await execFileAsync(
+      "ffmpeg",
+      [
+        "-y",
+        "-v",
+        "error",
+        "-i",
+        vPath,
+        "-i",
+        aPath,
+        "-c",
+        "copy",
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
+        "-movflags",
+        "+faststart",
+        outPath
+      ],
+      { timeout: 25_000, maxBuffer: 1024 * 1024 }
+    );
+    const buf = await fs.readFile(outPath);
+    if (!buf.length) throw new Error("ffmpeg produced empty mp4.");
+    if (buf.length > maxBytes) {
+      throw new Error(`stream too large (${tone.bytes(buf.length)} > ${tone.bytes(maxBytes)}).`);
+    }
+    return buf;
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 async function fetchYoutubeStream(
   videoId,
-  { wantVideo = false, maxBytes = 64 * 1024 * 1024, authHeaders = {} } = {}
+  { wantVideo = false, isShort = false, maxBytes = 64 * 1024 * 1024, authHeaders = {}, proxyUrl = "" } = {}
 ) {
   const clients = wantVideo ? VIDEO_CLIENT_ORDER : AUDIO_CLIENT_ORDER;
   let lastReason = "no playable stream returned";
@@ -407,29 +771,33 @@ async function fetchYoutubeStream(
   let sawGvs403 = false;
 
   for (const client of clients) {
-    const visitorData = await getVisitorData(client);
+    const visitorData = await getVisitorData(client, proxyUrl);
     const cpn = makeCpn();
     let json = null;
     try {
-      const res = await fetch(PLAYER_URL, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "user-agent": client.ua,
-          "x-youtube-client-name": client.id,
-          "x-youtube-client-version": client.ver,
-          ...(visitorData ? { "x-goog-visitor-id": visitorData } : {}),
-          ...authHeaders
+      const res = await ytFetch(
+        PLAYER_URL,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "user-agent": client.ua,
+            "x-youtube-client-name": client.id,
+            "x-youtube-client-version": client.ver,
+            ...(visitorData ? { "x-goog-visitor-id": visitorData } : {}),
+            ...authHeaders
+          },
+          body: JSON.stringify({
+            context: { client: { ...client.ctx, ...(visitorData ? { visitorData } : {}) } },
+            videoId,
+            cpn,
+            contentCheckOk: true,
+            racyCheckOk: true
+          }),
+          signal: AbortSignal.timeout(8_000)
         },
-        body: JSON.stringify({
-          context: { client: { ...client.ctx, ...(visitorData ? { visitorData } : {}) } },
-          videoId,
-          cpn,
-          contentCheckOk: true,
-          racyCheckOk: true
-        }),
-        signal: AbortSignal.timeout(8_000)
-      });
+        proxyUrl
+      );
       if (!res.ok) {
         lastReason = `${client.name} HTTP ${res.status}`;
         continue;
@@ -448,11 +816,86 @@ async function fetchYoutubeStream(
     }
     sawPlayerOk = true;
 
-    const chosen = wantVideo
-      ? pickVideoFormat(json?.streamingData?.formats, maxBytes)
-      : pickAudioFormat(json?.streamingData?.adaptiveFormats);
+    const title = String(json?.videoDetails?.title || "");
+    const seconds = Number(json?.videoDetails?.lengthSeconds) || 0;
+
+    if (wantVideo) {
+      const pair = pickAdaptiveVideoPair(json?.streamingData?.adaptiveFormats, maxBytes, {
+        maxHeight: isShort ? 1080 : 720
+      });
+      if (pair) {
+        const [vDl, aDl] = await Promise.all([
+          downloadStream(pair.video.url, {
+            ua: client.ua,
+            contentLength: pair.video.contentLength,
+            maxBytes,
+            cpn,
+            proxyUrl
+          }),
+          downloadStream(pair.audio.url, {
+            ua: client.ua,
+            contentLength: pair.audio.contentLength,
+            maxBytes,
+            cpn,
+            proxyUrl
+          })
+        ]);
+        if (vDl.ok && aDl.ok) {
+          try {
+            const muxed = await muxMp4(vDl.buf, aDl.buf, maxBytes);
+            return {
+              buf: muxed,
+              mimetype: "video/mp4",
+              ext: "mp4",
+              quality: pair.quality,
+              download_url: pair.video.url,
+              title,
+              seconds,
+              source: "youtube.com"
+            };
+          } catch (err) {
+            if (/too large/i.test(err?.message || "")) throw err;
+            lastReason = `mux failed: ${err?.message || err}`;
+          }
+        } else {
+          const badStatus = !vDl.ok ? vDl.status : aDl.status;
+          if (vDl.status === 403 || aDl.status === 403) sawGvs403 = true;
+          lastReason = `stream HTTP ${badStatus}`;
+        }
+      }
+
+      const fallback = pickVideoFormat(json?.streamingData?.formats, maxBytes);
+      if (!fallback) {
+        if (!pair) lastReason = `${client.name}: no direct video/mp4 URL`;
+        continue;
+      }
+      const dl = await downloadStream(fallback.url, {
+        ua: client.ua,
+        contentLength: fallback.contentLength,
+        maxBytes,
+        cpn,
+        proxyUrl
+      });
+      if (!dl.ok) {
+        if (dl.status === 403) sawGvs403 = true;
+        lastReason = `stream HTTP ${dl.status}`;
+        continue;
+      }
+      return {
+        buf: dl.buf,
+        mimetype: fallback.mimetype,
+        ext: fallback.ext,
+        quality: `${fallback.height || 360}p`,
+        download_url: fallback.url,
+        title,
+        seconds,
+        source: "youtube.com"
+      };
+    }
+
+    const chosen = pickAudioFormat(json?.streamingData?.adaptiveFormats);
     if (!chosen) {
-      lastReason = `${client.name}: no direct ${wantVideo ? "video/mp4" : "audio"} URL`;
+      lastReason = `${client.name}: no direct audio URL`;
       continue;
     }
 
@@ -460,7 +903,8 @@ async function fetchYoutubeStream(
       ua: client.ua,
       contentLength: chosen.contentLength,
       maxBytes,
-      cpn
+      cpn,
+      proxyUrl
     });
     if (!dl.ok) {
       if (dl.status === 403) sawGvs403 = true;
@@ -473,8 +917,8 @@ async function fetchYoutubeStream(
       mimetype: chosen.mimetype,
       ext: chosen.ext,
       download_url: chosen.url,
-      title: String(json?.videoDetails?.title || ""),
-      seconds: Number(json?.videoDetails?.lengthSeconds) || 0,
+      title,
+      seconds,
       source: "youtube.com"
     };
   }
@@ -489,7 +933,11 @@ async function fetchYoutubeStream(
 
 export async function scrapeYtAudio(videoId, title = "audio", opts = {}) {
   const authHeaders = await readYoutubeAuth(opts.cookiesFile || "");
-  const res = await fetchYoutubeStream(videoId, { wantVideo: false, authHeaders });
+  const res = await fetchYoutubeStream(videoId, {
+    wantVideo: false,
+    authHeaders,
+    proxyUrl: opts.proxyUrl || ""
+  });
   return {
     buf: res.buf,
     download_url: res.download_url,
@@ -506,14 +954,22 @@ export class YoutubeAdapter {
   #ttlMs;
   #maxVideoBytes;
   #cookiesFile;
+  #proxyUrl;
   #searchCache = new Map();
   #inflight = new Map();
 
-  constructor({ cacheDir, config, cookiesFile = "" }) {
+  constructor({ cacheDir, config, cookiesFile = "", proxyUrl = "" }) {
     this.#dir = path.join(cacheDir, "eizo");
     this.#ttlMs = config.media.cacheTtlMs;
     this.#maxVideoBytes = config.media.maxVideoBytes;
     this.#cookiesFile = cookiesFile || config?.media?.ytCookiesFile || "";
+    this.#proxyUrl = proxyUrl || config?.media?.ytProxyUrl || "";
+  }
+
+  #cacheKey(query, shortsOnly = false) {
+    const key = normKey(query);
+    if (!key) return "";
+    return shortsOnly && !parseYoutubeId(query) ? `shorts:${key}` : key;
   }
 
   #putSearchCache(key, items) {
@@ -525,8 +981,8 @@ export class YoutubeAdapter {
     this.#searchCache.set(key, { items, at: Date.now() });
   }
 
-  peekSearch(query) {
-    const key = normKey(query);
+  peekSearch(query, { shortsOnly = false } = {}) {
+    const key = this.#cacheKey(query, shortsOnly);
     if (!key) return null;
     const entry = this.#searchCache.get(key);
     if (!entry) return null;
@@ -537,29 +993,36 @@ export class YoutubeAdapter {
     return entry.items;
   }
 
-  async search(query, limit = 5) {
-    const cached = this.peekSearch(query);
+  async search(query, limit = 5, { shortsOnly = false } = {}) {
+    const cached = this.peekSearch(query, { shortsOnly });
     if (cached) return cached.slice(0, limit);
 
-    const key = normKey(query);
+    const key = this.#cacheKey(query, shortsOnly);
     const id = parseYoutubeId(query);
     if (id) {
+      const isShort = isYoutubeShortUrl(query);
       let item;
       try {
-        item = await fetchOembed(id);
+        item = await fetchOembed(id, { isShort, proxyUrl: this.#proxyUrl });
       } catch {
         const auth = await readYoutubeAuth(this.#cookiesFile);
-        item = (await searchYoutubeDirect(id, 1, auth))[0];
+        item = (await searchYoutubeDirect(id, 1, auth, { proxyUrl: this.#proxyUrl }))[0];
+        if (item && isShort) {
+          item = { ...item, isShort: true, url: `https://www.youtube.com/shorts/${id}` };
+        }
       }
       if (!item) return [];
       const list = [item];
       this.#putSearchCache(key, list);
-      this.#putSearchCache(normKey(id), list);
+      if (!isShort) this.#putSearchCache(normKey(id), list);
       return list;
     }
 
     const auth = await readYoutubeAuth(this.#cookiesFile);
-    const items = await searchYoutubeDirect(query, Math.max(limit, 5), auth);
+    const items = await searchYoutubeDirect(query, Math.max(limit, 5), auth, {
+      shortsOnly,
+      proxyUrl: this.#proxyUrl
+    });
     this.#putSearchCache(key, items);
     return items.slice(0, limit);
   }
@@ -614,7 +1077,10 @@ export class YoutubeAdapter {
     const jobKey = `audio:${videoId}`;
     let pending = this.#inflight.get(jobKey);
     if (!pending) {
-      pending = scrapeYtAudio(videoId, title, { cookiesFile: this.#cookiesFile })
+      pending = scrapeYtAudio(videoId, title, {
+        cookiesFile: this.#cookiesFile,
+        proxyUrl: this.#proxyUrl
+      })
         .then((res) => {
           void this.#saveDisk(path.join(this.#dir, `${stem}.${res.ext}`), res.buf);
           return {
@@ -634,7 +1100,7 @@ export class YoutubeAdapter {
     return await pending;
   }
 
-  async video(target) {
+  async video(target, { isShort = false } = {}) {
     const videoId = parseYoutubeId(target);
     if (!videoId) throw new Error("Invalid YouTube video URL or ID.");
     const stem = safeFileStem(videoId);
@@ -643,6 +1109,7 @@ export class YoutubeAdapter {
     const cached = await this.#readDisk(file);
     if (cached) return { buffer: cached, mimetype: "video/mp4", cached: true, source: "disk" };
 
+    const shortMode = Boolean(isShort || isYoutubeShortUrl(target));
     const jobKey = `video:${videoId}`;
     let pending = this.#inflight.get(jobKey);
     if (!pending) {
@@ -650,8 +1117,10 @@ export class YoutubeAdapter {
         .then((authHeaders) =>
           fetchYoutubeStream(videoId, {
             wantVideo: true,
+            isShort: shortMode,
             maxBytes: this.#maxVideoBytes,
-            authHeaders
+            authHeaders,
+            proxyUrl: this.#proxyUrl
           })
         )
         .then((res) => {
@@ -659,6 +1128,7 @@ export class YoutubeAdapter {
           return {
             buffer: res.buf,
             mimetype: "video/mp4",
+            quality: res.quality || "",
             seconds: res.seconds,
             cached: false,
             source: "youtube.com"

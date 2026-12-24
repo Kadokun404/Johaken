@@ -1,11 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { YoutubeAdapter, parseYoutubeCookies } from "#hashi/eizo.js";
+import { promisify } from "node:util";
+import { YoutubeAdapter, isYoutubeShortUrl, parseYoutubeCookies, parseYoutubeId } from "#hashi/eizo.js";
 import playCmd from "#waza/baitai/eizo.js";
 import { createFrame } from "#tsushin/waku.js";
+
+const execFileAsync = promisify(execFile);
 
 const OWNER_JID = "6280000000001@s.whatsapp.net";
 
@@ -372,6 +376,267 @@ test("YoutubeAdapter downloads large audio in parallel &range= chunks, falls bac
       () => yt.audio("u5CVsCnxyXg", "Blocked Video"),
       /youtube\.com player OK, but googlevideo\.com returned HTTP 403/
     );
+  } finally {
+    globalThis.fetch = origFetch;
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("parseYoutubeId and isYoutubeShortUrl handle all YouTube URL shapes", () => {
+  assert.equal(parseYoutubeId("dQw4w9WgXcQ"), "dQw4w9WgXcQ");
+  assert.equal(parseYoutubeId("https://www.youtube.com/watch?si=abc123&v=u5CVsCnxyXg&t=12"), "u5CVsCnxyXg");
+  assert.equal(parseYoutubeId("https://www.youtube.com/shorts/PBA1M5rNOuk?feature=share"), "PBA1M5rNOuk");
+  assert.equal(parseYoutubeId("https://m.youtube.com/live/5DVbgd-c3m8?si=xyz"), "5DVbgd-c3m8");
+  assert.equal(parseYoutubeId("https://music.youtube.com/watch?v=y_2m46DdKMs"), "y_2m46DdKMs");
+  assert.equal(parseYoutubeId("check this out https://youtu.be/dQw4w9WgXcQ?t=5 nice"), "dQw4w9WgXcQ");
+  assert.equal(isYoutubeShortUrl("https://www.youtube.com/shorts/PBA1M5rNOuk"), true);
+  assert.equal(isYoutubeShortUrl("https://m.youtube.com/shorts/PBA1M5rNOuk?si=1"), true);
+  assert.equal(isYoutubeShortUrl("https://www.youtube.com/watch?v=PBA1M5rNOuk"), false);
+});
+
+test("ytv and shorts mux adaptive H.264 + AAC via ffmpeg and use 3-layer instant WA video cache", async () => {
+  const origFetch = globalThis.fetch;
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yzk-yt-hd-"));
+  const vPath = path.join(tmp, "syn-v.mp4");
+  const aPath = path.join(tmp, "syn-a.m4a");
+  await execFileAsync("ffmpeg", [
+    "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=160x120:d=0.2",
+    "-c:v", "libx264", "-pix_fmt", "yuv420p", vPath
+  ]);
+  await execFileAsync("ffmpeg", [
+    "-y", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono:d=0.2",
+    "-c:a", "aac", "-shortest", aPath
+  ]);
+  const [vBuf, aBuf] = await Promise.all([fs.readFile(vPath), fs.readFile(aPath)]);
+
+  let fetchCalls = 0;
+  let lastSearchBody = null;
+
+  globalThis.fetch = async (url, init = {}) => {
+    fetchCalls++;
+    const s = String(url);
+    if (s.includes("/oembed")) {
+      const isShort = s.includes("shorts");
+      return Response.json({
+        title: isShort ? "Short Clip" : "HD Clip",
+        author_name: "Tester",
+        thumbnail_url: "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"
+      });
+    }
+    if (s.includes("youtube.com/youtubei/v1/search")) {
+      lastSearchBody = JSON.parse(String(init.body || "{}"));
+      return Response.json({
+        contents: {
+          twoColumnSearchResultsRenderer: {
+            primaryContents: {
+              sectionListRenderer: {
+                contents: [
+                  {
+                    itemSectionRenderer: {
+                      contents: [
+                        {
+                          shortsLockupViewModel: {
+                            onTap: { innertubeCommand: { reelWatchEndpoint: { videoId: "PBA1M5rNOuk" } } },
+                            overlayMetadata: {
+                              primaryText: { content: "Funny Cat Short" },
+                              secondaryText: { content: "CatChannel" }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      });
+    }
+    if (s.includes("youtubei.googleapis.com/youtubei/v1/visitor_id")) {
+      return Response.json({ responseContext: { visitorData: "CgTestVisitorData" } });
+    }
+    if (s.includes("youtubei.googleapis.com/youtubei/v1/player")) {
+      return Response.json({
+        playabilityStatus: { status: "OK" },
+        videoDetails: { title: "HD Clip", lengthSeconds: "1" },
+        streamingData: {
+          adaptiveFormats: [
+            {
+              itag: 137,
+              height: 1080,
+              bitrate: 2000000,
+              contentLength: String(vBuf.length),
+              mimeType: 'video/mp4; codecs="avc1.640028"',
+              url: "https://rr1---sn-test.googlevideo.com/videoplayback?kind=v1080"
+            },
+            {
+              itag: 136,
+              height: 720,
+              bitrate: 1000000,
+              contentLength: String(vBuf.length),
+              mimeType: 'video/mp4; codecs="avc1.4d401f"',
+              url: "https://rr1---sn-test.googlevideo.com/videoplayback?kind=v720"
+            },
+            {
+              itag: 140,
+              bitrate: 128000,
+              contentLength: String(aBuf.length),
+              mimeType: 'audio/mp4; codecs="mp4a.40.2"',
+              url: "https://rr1---sn-test.googlevideo.com/videoplayback?kind=a140"
+            }
+          ]
+        }
+      });
+    }
+    if (s.includes("kind=v720") || s.includes("kind=v1080")) {
+      return new Response(vBuf, { status: 200 });
+    }
+    if (s.includes("kind=a140")) {
+      return new Response(aBuf, { status: 200 });
+    }
+    throw new Error(`unexpected fetch: ${s}`);
+  };
+
+  try {
+    const yt = new YoutubeAdapter({
+      cacheDir: tmp,
+      config: { media: { cacheTtlMs: 60_000, maxVideoBytes: 64 * 1024 * 1024 } }
+    });
+
+    // 1. .ytv picks 720p HD, muxes with ffmpeg, uploads once, and caches videoMessage
+    const sock1 = makeSock();
+    await runPlay(sock1, yt, "https://youtu.be/dQw4w9WgXcQ", "ytv");
+    assert.equal(sock1.uploads, 1);
+    const vRelay1 = sock1.relayed.find((r) => r.message?.videoMessage);
+    assert.ok(vRelay1);
+    assert.match(vRelay1.message.videoMessage.caption, /Quality\s+720p/);
+
+    // 2. Repeat .ytv hits instant WA video cache: 0 fetch, 0 re-upload
+    fetchCalls = 0;
+    await runPlay(sock1, yt, "https://youtu.be/dQw4w9WgXcQ", "ytv");
+    assert.equal(fetchCalls, 0);
+    assert.equal(sock1.uploads, 1);
+    const vRelay2 = sock1.relayed.filter((r) => r.message?.videoMessage).at(-1);
+    assert.match(vRelay2.message.videoMessage.caption, /Instant/);
+
+    await new Promise((r) => setTimeout(r, 40));
+
+    // 3. Simulated restart (.ytmp4 on new sock): hits disk cache with 0 fetch
+    const sock2 = makeSock();
+    fetchCalls = 0;
+    await runPlay(sock2, yt, "https://youtu.be/dQw4w9WgXcQ", "ytmp4");
+    assert.equal(fetchCalls, 0);
+    assert.equal(sock2.uploads, 1);
+    assert.match(sock2.relayed.find((r) => r.message?.videoMessage).message.videoMessage.caption, /Disk/);
+
+    // 4. .shorts searches shortsLockupViewModel with #shorts and picks 1080p cap
+    const sock3 = makeSock();
+    await runPlay(sock3, yt, "funny cat", "shorts");
+    assert.match(lastSearchBody?.query || "", /#shorts/i);
+    const shortCaption = sock3.relayed.find((r) => r.message?.videoMessage)?.message?.videoMessage?.caption || "";
+    assert.match(shortCaption, /Quality\s+1080p/);
+    assert.match(shortCaption, /youtube\.com\/shorts\/PBA1M5rNOuk/);
+  } finally {
+    globalThis.fetch = origFetch;
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("YoutubeAdapter falls back to progressive 360p format when no adaptive video exists", async () => {
+  const origFetch = globalThis.fetch;
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yzk-yt-360-"));
+  const progBytes = Buffer.from("progressive-mp4-data");
+
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.includes("youtubei.googleapis.com/youtubei/v1/visitor_id")) {
+      return Response.json({ responseContext: { visitorData: "CgTestVisitorData" } });
+    }
+    if (s.includes("youtubei.googleapis.com/youtubei/v1/player")) {
+      return Response.json({
+        playabilityStatus: { status: "OK" },
+        videoDetails: { title: "Legacy Video", lengthSeconds: "10" },
+        streamingData: {
+          formats: [
+            {
+              itag: 18,
+              height: 360,
+              bitrate: 500000,
+              contentLength: String(progBytes.length),
+              mimeType: 'video/mp4; codecs="avc1.42001E, mp4a.40.2"',
+              url: "https://rr1---sn-test.googlevideo.com/videoplayback?itag=18"
+            }
+          ],
+          adaptiveFormats: []
+        }
+      });
+    }
+    if (s.includes("itag=18")) {
+      return new Response(progBytes, { status: 200 });
+    }
+    throw new Error(`unexpected fetch: ${s}`);
+  };
+
+  try {
+    const yt = new YoutubeAdapter({
+      cacheDir: tmp,
+      config: { media: { cacheTtlMs: 60_000, maxVideoBytes: 64 * 1024 * 1024 } }
+    });
+    const res = await yt.video("dQw4w9WgXcQ");
+    assert.equal(res.quality, "360p");
+    assert.equal(Buffer.compare(res.buffer, progBytes), 0);
+  } finally {
+    globalThis.fetch = origFetch;
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("YoutubeAdapter rewrites youtubei and googlevideo URLs via YT_PROXY_URL prefix relay", async () => {
+  const origFetch = globalThis.fetch;
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yzk-yt-proxy-"));
+  const seenUrls = [];
+
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    seenUrls.push(s);
+    assert.ok(s.startsWith("https://relay.example/?url="), `expected relay prefix, got ${s}`);
+    const decoded = decodeURIComponent(s.slice("https://relay.example/?url=".length));
+    if (decoded.includes("youtubei.googleapis.com/youtubei/v1/visitor_id")) {
+      return Response.json({ responseContext: { visitorData: "CgRelayVisitor" } });
+    }
+    if (decoded.includes("youtubei.googleapis.com/youtubei/v1/player")) {
+      return Response.json({
+        playabilityStatus: { status: "OK" },
+        videoDetails: { title: "Relayed Audio", lengthSeconds: "30" },
+        streamingData: {
+          adaptiveFormats: [
+            {
+              itag: 140,
+              bitrate: 128000,
+              mimeType: 'audio/mp4; codecs="mp4a.40.2"',
+              url: "https://rr1---sn-test.googlevideo.com/videoplayback?id=relayed"
+            }
+          ]
+        }
+      });
+    }
+    if (decoded.includes("googlevideo.com/videoplayback")) {
+      return new Response(Buffer.from("relayed-audio"), { status: 200 });
+    }
+    throw new Error(`unexpected relayed target: ${decoded}`);
+  };
+
+  try {
+    const yt = new YoutubeAdapter({
+      cacheDir: tmp,
+      proxyUrl: "https://relay.example/?url=",
+      config: { media: { cacheTtlMs: 60_000, maxVideoBytes: 64 * 1024 * 1024 } }
+    });
+    const res = await yt.audio("dQw4w9WgXcQ", "Relayed Audio");
+    assert.equal(res.buffer.toString(), "relayed-audio");
+    assert.ok(seenUrls.some((u) => decodeURIComponent(u).includes("youtubei/v1/player")));
+    assert.ok(seenUrls.some((u) => decodeURIComponent(u).includes("googlevideo.com/videoplayback")));
   } finally {
     globalThis.fetch = origFetch;
     await fs.rm(tmp, { recursive: true, force: true });
