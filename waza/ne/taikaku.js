@@ -15,6 +15,7 @@ function evalContext(frame) {
   return {
     frame,
     m: frame,
+    jid: frame.jid,
     runtime: frame.runtime,
     sock: frame.sock,
     stores: frame.runtime.stores,

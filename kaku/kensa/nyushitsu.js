@@ -260,7 +260,7 @@ test("PendingJoinTracker expires stale entries past TTL without notifying", asyn
   const tracker = new PendingJoinTracker({
     store: runtime.stores.pendingJoins,
     config: runtime.config,
-    ttlMs: 30
+    ttlMs: 500
   });
 
   try {
@@ -276,7 +276,7 @@ test("PendingJoinTracker expires stale entries past TTL without notifying", asyn
     });
     assert.equal((await tracker.list()).length, 1);
 
-    await new Promise((r) => setTimeout(r, 45));
+    await new Promise((r) => setTimeout(r, 550));
     const notified = await tracker.notifyApproved(groupJid, null, sock, runtime);
     assert.equal(notified, false);
     assert.equal(sock.sent.length, 0);

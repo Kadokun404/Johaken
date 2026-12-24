@@ -72,6 +72,17 @@ export class SheetBuilder {
     return this;
   }
 
+  callButton(label, phoneNumber) {
+    this.#buttons.push({
+      name: "cta_call",
+      buttonParamsJson: JSON.stringify({
+        display_text: String(label),
+        phone_number: String(phoneNumber)
+      })
+    });
+    return this;
+  }
+
   select(title, sections = []) {
     this.#buttons.push({
       name: "single_select",

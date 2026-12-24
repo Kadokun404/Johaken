@@ -9,6 +9,7 @@ import { YuzukenRuntime } from "#kaku/shinzou.js";
 import { decodeAction, decodeSender, decodeText } from "#tsushin/kaidoku.js";
 import { toPng, toSticker } from "#hashi/harigami.js";
 import { renderManual } from "#hyomen/annai.js";
+import { SheetBuilder } from "#hyomen/fuda.js";
 import { tone } from "#hyomen/hibiki.js";
 
 const rootDir = path.resolve(import.meta.dirname, "..", "..");
@@ -260,6 +261,8 @@ test("end-to-end footer-first runtime pipeline and Johaken owner rules", async (
     assert.match(lastFooter(sock), /5/);
     await send("! m.digits");
     assert.match(lastFooter(sock), /6280000000001/);
+    await send("! jid");
+    assert.match(lastFooter(sock), /6280000000001@s\.whatsapp\.net/);
     await send("! await Promise.resolve(1)");
     assert.match(lastFooter(sock), /SyntaxError/);
     await send("!! await Promise.resolve(42)");
@@ -467,4 +470,32 @@ test("end-to-end footer-first runtime pipeline and Johaken owner rules", async (
     await Promise.all([runtime.stores.people.flush(), runtime.stores.threads.flush()]);
     await fs.rm(tmp, { recursive: true, force: true });
   }
+});
+
+test("SheetBuilder relays cta_url and cta_call buttons with native_flow nodes", async () => {
+  const sock = mockSock();
+  await new SheetBuilder(sock, "6280000000001@s.whatsapp.net")
+    .body("Your order has shipped")
+    .urlButton("Track", "https://example.com/track/123")
+    .callButton("Call us", "+15550100")
+    .send();
+
+  assert.equal(sock.sent.length, 1);
+  const relay = sock.sent[0];
+  assert.equal(relay.kind, "relay");
+  assert.equal(relay.message.interactiveMessage.body.text, "Your order has shipped");
+  const buttons = relay.message.interactiveMessage.nativeFlowMessage.buttons;
+  assert.equal(buttons.length, 2);
+  assert.equal(buttons[0].name, "cta_url");
+  assert.deepEqual(JSON.parse(buttons[0].buttonParamsJson), {
+    display_text: "Track",
+    url: "https://example.com/track/123",
+    merchant_url: "https://example.com/track/123"
+  });
+  assert.equal(buttons[1].name, "cta_call");
+  assert.deepEqual(JSON.parse(buttons[1].buttonParamsJson), {
+    display_text: "Call us",
+    phone_number: "+15550100"
+  });
+  assert.equal(relay.opts?.additionalNodes?.[0]?.tag, "biz");
 });
