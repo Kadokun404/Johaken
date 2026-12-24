@@ -1,14 +1,29 @@
 import { exec } from "node:child_process";
 import util from "node:util";
 
-const MAX_OUTPUT = 3500;
+const WA_CHUNK_SIZE = 60_000;
 
 function formatValue(val) {
-  return typeof val === "string" ? val : util.inspect(val, { depth: 3, maxArrayLength: 30 });
+  return typeof val === "string"
+    ? val
+    : util.inspect(val, { depth: null, maxArrayLength: null, maxStringLength: null });
 }
 
 function formatBlock(text) {
-  return `\`\`\`\n${String(text || "(no output)").slice(0, MAX_OUTPUT)}\n\`\`\``;
+  return `\`\`\`\n${String(text || "(no output)")}\n\`\`\``;
+}
+
+async function sendOutput(frame, text) {
+  const body = String(text || "(no output)");
+  if (body.length <= WA_CHUNK_SIZE) {
+    return frame.plain(formatBlock(body));
+  }
+  let last;
+  for (let i = 0; i < body.length; i += WA_CHUNK_SIZE) {
+    const part = body.slice(i, i + WA_CHUNK_SIZE);
+    last = await frame.plain(formatBlock(part), i === 0 ? {} : { quoted: false });
+  }
+  return last;
 }
 
 function evalContext(frame) {
@@ -31,7 +46,7 @@ function runShell(command, cwd) {
       {
         cwd,
         timeout: 60_000,
-        maxBuffer: 2 * 1024 * 1024,
+        maxBuffer: Infinity,
         shell: "/bin/bash"
       },
       (err, stdout, stderr) => {
@@ -92,7 +107,7 @@ const yuzuken = async (frame) => {
   if (frame.alias === "$") {
     if (!code) return frame.note("Provide a shell command.");
     const output = await runShell(code, frame.runtime.dirs.root);
-    return frame.plain(formatBlock(output));
+    return sendOutput(frame, output);
   }
 
   if (!code) return frame.note("Provide a JavaScript expression.");
@@ -101,9 +116,9 @@ const yuzuken = async (frame) => {
     const ctx = evalContext(frame);
     const result =
       frame.alias === "!" ? runSyncEval(code, ctx) : await runAsyncEval(code, ctx);
-    return frame.plain(formatBlock(formatValue(result)));
+    return sendOutput(frame, formatValue(result));
   } catch (err) {
-    return frame.plain(formatBlock(err?.stack || String(err)));
+    return sendOutput(frame, err?.stack || String(err));
   }
 };
 

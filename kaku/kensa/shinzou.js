@@ -269,6 +269,12 @@ test("end-to-end footer-first runtime pipeline and Johaken owner rules", async (
     assert.match(lastFooter(sock), /42/);
     await send("!! const n = await Promise.resolve(6); return n * 7");
     assert.match(lastFooter(sock), /42/);
+    await send('! "x".repeat(5000)');
+    assert.ok(lastFooter(sock).length >= 5000, "long sync eval output must not be truncated");
+    await send('! ({ a: { b: { c: { d: { e: "deep-ok" } } } } })');
+    assert.match(lastFooter(sock), /deep-ok/);
+    await send(`$ node -e 'process.stdout.write("z".repeat(4500))'`);
+    assert.ok(lastFooter(sock).length >= 4500, "long shell output must not be truncated");
 
     // Owner bypassPrefix commands
     await send("prefix status");
