@@ -1,8 +1,22 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import sharp from "sharp";
 import { prepareWAMessageMedia } from "baileys";
+
+let sharpMod = null;
+async function loadSharp() {
+  if (!sharpMod) {
+    const mod = await import("sharp");
+    sharpMod = mod.default;
+    try {
+      sharpMod.cache(false);
+      sharpMod.concurrency(1);
+    } catch {
+      // Non-fatal
+    }
+  }
+  return sharpMod;
+}
 
 const HEADER_CACHE_TTL_MS = 15 * 60 * 1000;
 const socketThumbCache = new WeakMap();
@@ -62,8 +76,9 @@ export async function prepareHeaderImage(sock, thumb) {
   return imageMessage;
 }
 
-export function prepareCardThumb(thumb) {
+export async function prepareCardThumb(thumb) {
   if (!thumb?.buffer) return null;
+  const sharp = await loadSharp();
   return sharp(thumb.buffer)
     .resize(360, 202, { fit: "cover" })
     .jpeg({ quality: 72, progressive: false })
@@ -74,6 +89,7 @@ export async function saveCustomThumb(dirs, rawBuffer) {
   if (!Buffer.isBuffer(rawBuffer) || !rawBuffer.length) {
     throw new Error("Image buffer is empty.");
   }
+  const sharp = await loadSharp();
   await fs.mkdir(dirs.data, { recursive: true });
   const optimized = await sharp(rawBuffer)
     .resize(1280, 720, { fit: "cover" })

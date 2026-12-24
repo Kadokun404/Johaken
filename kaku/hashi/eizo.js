@@ -1,9 +1,17 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import yts from "yt-search";
 import { toMp3 } from "#hashi/oto.js";
 import { tone } from "#hyomen/hibiki.js";
+
+let ytsMod = null;
+async function loadYts() {
+  if (!ytsMod) {
+    const mod = await import("yt-search");
+    ytsMod = mod.default;
+  }
+  return ytsMod;
+}
 
 const YT_ID_RE = /(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i;
 const UA =
@@ -158,6 +166,7 @@ export class YoutubeAdapter {
   }
 
   async search(query, limit = 5) {
+    const yts = await loadYts();
     const id = parseYoutubeId(query);
     if (id) {
       const info = await yts({ videoId: id });

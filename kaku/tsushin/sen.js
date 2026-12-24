@@ -7,7 +7,6 @@ import makeWASocket, {
   fetchLatestWaWebVersion,
   useMultiFileAuthState
 } from "baileys";
-import qrcode from "qrcode-terminal";
 import { createWaLogger } from "#kaku/mado.js";
 
 export function makeMessageId() {
@@ -86,7 +85,9 @@ export class WaClient {
       connectTimeoutMs: 60_000,
       defaultQueryTimeoutMs: 60_000,
       keepAliveIntervalMs: 25_000,
-      markOnlineOnConnect: true
+      markOnlineOnConnect: true,
+      syncFullHistory: false,
+      shouldSyncHistoryMessage: () => false
     });
     ref = sock;
     this.#sock = sock;
@@ -125,6 +126,7 @@ export class WaClient {
     if (qr) {
       if (!this.#config.botPhone) {
         this.#log.info("qr received");
+        const { default: qrcode } = await import("qrcode-terminal");
         qrcode.generate(qr, { small: true });
       } else {
         this.#log.debug("qr refreshed");

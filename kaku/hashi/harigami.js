@@ -1,5 +1,27 @@
-import sharp from "sharp";
-import webp from "node-webpmux";
+let sharpMod = null;
+let webpMod = null;
+
+async function loadSharp() {
+  if (!sharpMod) {
+    const mod = await import("sharp");
+    sharpMod = mod.default;
+    try {
+      sharpMod.cache(false);
+      sharpMod.concurrency(1);
+    } catch {
+      // Non-fatal
+    }
+  }
+  return sharpMod;
+}
+
+async function loadWebp() {
+  if (!webpMod) {
+    const mod = await import("node-webpmux");
+    webpMod = mod.default;
+  }
+  return webpMod;
+}
 
 function exifBytes({ pack = "Yuzuken", author = "Johaken", emojis = ["·"] } = {}) {
   const payload = {
@@ -20,12 +42,14 @@ function exifBytes({ pack = "Yuzuken", author = "Johaken", emojis = ["·"] } = {
 }
 
 export async function toSticker(buffer, meta = {}) {
+  const sharp = await loadSharp();
   const webpBuf = await sharp(buffer)
     .resize(512, 512, { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } })
     .webp({ quality: 80 })
     .toBuffer();
 
   try {
+    const webp = await loadWebp();
     const img = new webp.Image();
     await img.load(webpBuf);
     img.exif = exifBytes(meta);
@@ -36,5 +60,6 @@ export async function toSticker(buffer, meta = {}) {
 }
 
 export async function toPng(webpBuffer) {
+  const sharp = await loadSharp();
   return sharp(webpBuffer).png().toBuffer();
 }

@@ -1,17 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import sharp from "sharp";
 import { YuzukenRuntime } from "#kaku/shinzou.js";
 
 const rootDir = import.meta.dirname;
 const pkg = JSON.parse(await fs.readFile(path.join(rootDir, "package.json"), "utf8"));
-
-try {
-  sharp.cache(false);
-  sharp.concurrency(1);
-} catch {
-  // Non-fatal
-}
 
 const runtime = new YuzukenRuntime({ rootDir, version: pkg.version });
 
@@ -35,11 +27,21 @@ process.on("SIGTERM", () => shutdown("SIGTERM"));
 if (typeof globalThis.gc === "function") {
   setInterval(() => {
     try {
-      if (process.memoryUsage().rss > 280 * 1024 * 1024) globalThis.gc();
+      if (process.memoryUsage().rss > 85 * 1024 * 1024) globalThis.gc();
     } catch {
       // Ignore gc errors
     }
-  }, 300_000).unref();
+  }, 60_000).unref();
 }
 
 await runtime.start();
+
+if (typeof globalThis.gc === "function") {
+  setTimeout(() => {
+    try {
+      globalThis.gc();
+    } catch {
+      // Ignore gc errors
+    }
+  }, 8_000).unref();
+}

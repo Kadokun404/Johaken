@@ -327,8 +327,8 @@ function buildRoomsStore(store) {
 }
 
 function buildPeopleStore(store) {
-  const byLid = new LruCache(800);
-  const byPn = new LruCache(800);
+  const byLid = new LruCache(300);
+  const byPn = new LruCache(300);
   for (const row of Object.values(store.get().items || {})) {
     if (row.lid) byLid.set(row.lid, row);
     if (row.pn) byPn.set(row.pn, row);
@@ -373,7 +373,7 @@ function buildPeopleStore(store) {
 }
 
 function buildThreadsStore(store) {
-  const cache = new LruCache(400);
+  const cache = new LruCache(150);
   for (const [jid, row] of Object.entries(store.get().items || {})) {
     cache.set(jid, row);
   }
@@ -667,8 +667,8 @@ export async function createStores(dirs, config) {
     botMode: buildBotModeStore(botMode),
     botLock: buildBotLockStore(botLock),
     caches: {
-      messages: new LruCache(600, 30 * 60 * 1000),
-      roomMeta: new LruCache(200, 5 * 60 * 1000),
+      messages: new LruCache(150, 10 * 60 * 1000),
+      roomMeta: new LruCache(60, 5 * 60 * 1000),
       cooldowns: new Map()
     }
   };

@@ -20,7 +20,7 @@
     "#waza/*": "./waza/*"
   },
   "scripts": {
-    "start": "node --expose-gc --max-old-space-size=512 hajime.js",
+    "start": "node --optimize-for-size --expose-gc --max-old-space-size=160 --max-semi-space-size=2 hajime.js",
     "dev": "node --watch hajime.js",
     "check:imports": "node kaku/dogu/kensho.js",
     "smoke": "YUZUKEN_DRY_RUN=1 node kaku/dogu/shien.js",
