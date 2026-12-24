@@ -11,7 +11,7 @@ yuzuken/
 ├── hajime.js            entrypoint & graceful shutdown
 ├── banjin.json          pm2 ecosystem config
 ├── kaku/                engine internals (settei, shinzou, kura, hyomen, tsushin, seki, hashi, dogu, kensa)
-├── waza/                20 *.js plugins (kihon, chie, baitai, heya, ne)
+├── waza/                21 *.js plugins (kihon, chie, baitai, heya, ne)
 ├── kiroku/              runtime state (ninsho, tana, ichiji, gomi, hokan, jotai.json, fuin.json)
 └── archive/             soft-deleted files created by `file del` (recoverable via `file restore`)
 ```
@@ -40,7 +40,7 @@ switch at runtime with `.style mode <footer|card|plain>` (owner only):
 - `card` — `extendedTextMessage` link preview card with plain fallback.
 - `plain` — clean plain text message.
 
-## commands (20)
+## commands (21)
 
 | category | id | aliases | note |
 | :--- | :--- | :--- | :--- |
@@ -48,6 +48,7 @@ switch at runtime with `.style mode <footer|card|plain>` (owner only):
 | `base` | `base.ping` | `ping`, `status`, `sys`, `mem` | latency, uptime, heap, host ram |
 | `base` | `base.runtime` | `runtime`, `uptime`, `rt` | bot uptime, host uptime, and runtime environment |
 | `base` | `base.memory` | `memory`, `ram` | node.js heap, rss, and host ram usage |
+| `base` | `base.os` | `os`, `spec`, `host` | host os, cpu, memory, and disk specs |
 | `base` | `base.meta` | `info`, `whoami`, `roominfo` | sender or group details |
 | `intel` | `intel.ask` | `ai`, `ask`, `chat` | gemini rest / openai-compatible chat |
 | `media` | `media.yt` | `play`, `yt`, `ytv` | youtube search & audio/video fetch |
@@ -60,7 +61,7 @@ switch at runtime with `.style mode <footer|card|plain>` (owner only):
 | `root` | `root.prefix` | `prefix` | owner multi-prefix + bypass prefix; users require default `.` |
 | `root` | `root.mode` | `self`, `public`, `lock`, `unlock`, `mode` | persistent self/public & lock/unlock (no-prefix) |
 | `root` | `root.backup` | `backup`, `bk`, `zip` | create & send zip backups (`code`, `db`, `full`, `auth`, `list`, `get`, `clean`) |
-| `root` | `root.cmdctl` | `plugin`, `plugins`, `pl`, `cmd`, `cmds`, `mod` | `yuzuken.meta` plugin manager (`-a`, `-d`, `-r`, `-p`, `.js` doc / reply code, `info`, `get`, `list`, `reload`, `restore`) |
+| `root` | `root.cmdctl` | `plugin`, `plugins`, `pl`, `cmd`, `cmds`, `mod` | `yuzuken.meta` plugin manager (`-a`, `-d`, `-g` / `-t`, `-r`, `-p`, `.js` doc / reply code, `info`, `list`, `reload`, `restore`) |
 | `root` | `root.file` | `file`, `files`, `fs`, `fm` | root file manager (`ls`, `cat`, `get`, `add`/`-a`, `replace`/`-r`, `mv`/`rename`, `cp`, `mkdir`, `del`/`-d` → `archive/`, `archive`, `restore`, `empty`) |
 | `root` | `root.style` | `style`, `theme` | surface mode, menu thumbnail (`style thumb`), & preview metadata |
 | `root` | `root.sys` | `$`, `!`, `!!`, `eval`, `restart` | owner shell exec, sync/async eval, & reboot (hidden from menu) |

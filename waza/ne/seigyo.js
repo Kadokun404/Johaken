@@ -73,6 +73,7 @@ function parsePluginCommand(frame) {
   let action = "";
   let replace = false;
   let purge = false;
+  let asText = false;
   const positional = [];
 
   for (const tok of tokens) {
@@ -87,6 +88,11 @@ function parsePluginCommand(frame) {
       purge = true;
       continue;
     }
+    if (low === "-gt" || low === "-tg") {
+      if (!action) action = "get";
+      asText = true;
+      continue;
+    }
     if (low === "-r" || low === "--replace" || low === "-f" || low === "--force") {
       replace = true;
       continue;
@@ -95,8 +101,17 @@ function parsePluginCommand(frame) {
       purge = true;
       continue;
     }
+    if (low === "-t" || low === "--text") {
+      asText = true;
+      continue;
+    }
     if (!action && ACTION_MAP.has(low)) {
-      action = ACTION_MAP.get(low);
+      if (low === "cat") {
+        action = "get";
+        asText = true;
+      } else {
+        action = ACTION_MAP.get(low);
+      }
       continue;
     }
     positional.push(tok);
@@ -108,7 +123,7 @@ function parsePluginCommand(frame) {
     else if (!positional.length) action = "list";
   }
 
-  return { action, replace, purge, args: positional, inlineCode };
+  return { action, replace, purge, asText, args: positional, inlineCode };
 }
 
 async function extractPluginSource(frame, inlineCode) {
@@ -169,7 +184,7 @@ async function extractPluginSource(frame, inlineCode) {
 
 const yuzuken = async (frame) => {
   const loader = frame.runtime.loader;
-  const { action, replace, purge, args, inlineCode } = parsePluginCommand(frame);
+  const { action, replace, purge, asText, args, inlineCode } = parsePluginCommand(frame);
   const arg = args[0] || "";
   const p = frame.prefix || ".";
 
@@ -224,15 +239,39 @@ const yuzuken = async (frame) => {
   }
 
   if (action === "get") {
-    if (!arg) return frame.note("Usage: plugin get <id|alias|name|path>");
+    if (!arg) return frame.note("Usage: plugin -g <id|alias|name|path> [-t]");
     const meta = loader.getMeta(arg);
     if (!meta) return frame.err(`Plugin '${arg}' not found.`);
     const buf = await fs.readFile(meta.filePath);
-    return frame.sendDoc(buf, {
-      fileName: path.basename(meta.filePath),
-      mimetype: "application/javascript",
-      caption: `${meta.cmd.id} · waza/${meta.relPath}`
-    });
+    const text = buf.toString("utf8");
+    const fileName = path.basename(meta.filePath);
+    const lines = text.split(/\r?\n/).length;
+
+    if (asText) {
+      if (text.length > 60000) {
+        return frame.note("Plugin source is too large for text. Run without -t to download as .js.");
+      }
+      await frame.plain(text, { quoted: frame.rawMessage });
+    } else {
+      await frame.sendDoc(buf, {
+        fileName,
+        mimetype: "application/javascript",
+        caption: `${meta.cmd.id} · waza/${meta.relPath}`
+      });
+    }
+
+    return frame.reply(
+      tone.pairs(
+        [
+          ["Plugin", `${meta.cmd.id} (${meta.cmd.meta?.name || meta.cmd.label})`],
+          ["Path", `waza/${meta.relPath}`],
+          ["Size", `${tone.bytes(buf.length)} · ${lines} lines`],
+          ["Format", asText ? "Text" : `Document (${fileName})`]
+        ],
+        8
+      ),
+      { head: "Plugin Sent" }
+    );
   }
 
   if (action === "add") {
@@ -326,12 +365,14 @@ yuzuken.meta = {
   cmd: ["plugin", "plugins", "pl", "cmd", "cmds", "mod"],
   desc: "Add, replace, delete, inspect, reload, and manage plugins",
   category: "root",
-  usage: "plugin <add|-a|del|-d|list|info|get|reload|enable|disable|trash|restore|empty> [name] [-r|-p]",
+  usage: "plugin <add|-a|del|-d|get|-g|list|info|reload|enable|disable|trash|restore|empty> [name] [-r|-p|-t]",
   examples: [
     "plugin -a",
     "plugin -a dice",
     "plugin -a dice -r",
     "plugin -d dice",
+    "plugin -g play",
+    "plugin -g play -t",
     "plugin list",
     "plugin info play"
   ]

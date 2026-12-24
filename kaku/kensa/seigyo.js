@@ -275,11 +275,33 @@ test("plugin manager handles add/meta-path, menu visibility, replace, del, purge
     assert.match(lastFooter(sock), /waza\/baitai\/saikoro\.js/);
     assert.match(lastFooter(sock), /Visible/);
 
-    await emit(runtime, sock, "plugin get saikoro");
-    const docMsg = sock.sent.at(-1)?.content;
-    assert.equal(docMsg?.fileName, "saikoro.js");
-    assert.equal(docMsg?.mimetype, "application/javascript");
-    assert.match(docMsg?.document?.toString("utf8"), /rolled:s2/);
+    await emit(runtime, sock, "plugin -g saikoro");
+    const docEntry = sock.sent.at(-1);
+    const docReply = sock.relayed.at(-1)?.message?.interactiveMessage;
+    assert.equal(docEntry?.content?.fileName, "saikoro.js");
+    assert.equal(docEntry?.content?.mimetype, "application/javascript");
+    assert.match(docEntry?.content?.document?.toString("utf8"), /rolled:s2/);
+    assert.ok(docEntry?.opts?.quoted?.key?.id, "document must quote sender m");
+    assert.equal(docReply?.contextInfo?.stanzaId, docEntry.opts.quoted.key.id);
+    assert.equal(docReply?.body?.text, "Plugin Sent");
+    assert.match(docReply?.footer?.text || "", /Document \(saikoro\.js\)/);
+    assert.match(docReply?.footer?.text || "", /waza\/baitai\/saikoro\.js/);
+
+    await emit(runtime, sock, "plugin -g saikoro -t");
+    const txtEntry = sock.sent.at(-1);
+    const txtReply = sock.relayed.at(-1)?.message?.interactiveMessage;
+    assert.match(txtEntry?.content?.text || "", /rolled:s2/);
+    assert.ok(txtEntry?.opts?.quoted?.key?.id, "text source must quote sender m");
+    assert.equal(txtReply?.contextInfo?.stanzaId, txtEntry.opts.quoted.key.id);
+    assert.equal(txtReply?.body?.text, "Plugin Sent");
+    assert.match(txtReply?.footer?.text || "", /Text/);
+
+    await emit(runtime, sock, "plugin -gt saikoro");
+    const gtEntry = sock.sent.at(-1);
+    const gtReply = sock.relayed.at(-1)?.message?.interactiveMessage;
+    assert.match(gtEntry?.content?.text || "", /rolled:s2/);
+    assert.equal(gtReply?.contextInfo?.stanzaId, gtEntry?.opts?.quoted?.key?.id);
+    assert.match(gtReply?.footer?.text || "", /Text/);
 
     // 6. Locked plugin cannot be deleted
     await emit(runtime, sock, "plugin -d plugin");
