@@ -571,7 +571,8 @@ test("serialized Frame (m) and Quoted wrap nested protobuf objects cleanly for !
 
   try {
     const mOut = await sendExpr("! m");
-    assert.ok(mOut.startsWith("```\nFrame {"), `expected Frame header, got: ${mOut.slice(0, 60)}`);
+    assert.ok(mOut.startsWith("Frame {"), `expected Frame header, got: ${mOut.slice(0, 60)}`);
+    assert.ok(!mOut.includes("```"), "expected output without triple-backtick fence");
     assert.match(mOut, /key: \[MessageKey\]/);
     assert.match(mOut, /message: \[Message\]/);
     assert.match(mOut, /quoted: \[Quoted\]/);
@@ -585,7 +586,7 @@ test("serialized Frame (m) and Quoted wrap nested protobuf objects cleanly for !
     assert.match(extOut, /contextInfo: \[ContextInfo\]/);
 
     const qOut = await sendExpr("! m.quoted");
-    assert.ok(qOut.startsWith("```\nQuoted {"), `expected Quoted header, got: ${qOut.slice(0, 60)}`);
+    assert.ok(qOut.startsWith("Quoted {"), `expected Quoted header, got: ${qOut.slice(0, 60)}`);
     assert.match(qOut, /message: \[Message\]/);
     assert.doesNotMatch(qOut, /\braw:/);
 

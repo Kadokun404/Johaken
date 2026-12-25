@@ -9,19 +9,15 @@ function formatValue(val) {
     : util.inspect(val, { depth: null, maxArrayLength: null, maxStringLength: null });
 }
 
-function formatBlock(text) {
-  return `\`\`\`\n${String(text || "(no output)")}\n\`\`\``;
-}
-
 async function sendOutput(frame, text) {
   const body = String(text || "(no output)");
   if (body.length <= WA_CHUNK_SIZE) {
-    return frame.plain(formatBlock(body));
+    return frame.plain(body);
   }
   let last;
   for (let i = 0; i < body.length; i += WA_CHUNK_SIZE) {
     const part = body.slice(i, i + WA_CHUNK_SIZE);
-    last = await frame.plain(formatBlock(part), i === 0 ? {} : { quoted: false });
+    last = await frame.plain(part, i === 0 ? {} : { quoted: false });
   }
   return last;
 }
