@@ -53,7 +53,7 @@ export function buildAdaptPrompt({
     "   `frame.sheet()` methods: `.title(str|mediaObj)`, `.body(str)`, `.footer(str)`, `.replyButton(label, id)`, `.urlButton(label, url)`, `.callButton(label, phone)`, `.copyButton(label, code)`, `.select(title, sections)`, `.send(fallback)`.",
     "7. Exact handler signature: `const yuzuken = async (frame) => { ... };`",
     "   Useful `frame` properties/methods:",
-    "   - `jid`, `isGroup`, `sender`, `senderLid`, `senderPn`, `digits`, `pushName`, `isOwner`, `isAdmin`, `isBotAdmin`, `roomMeta`, `key`, `rawMessage`, `sock`, `runtime`, `prefix`, `alias`, `args`, `argText`, `text`, `kind`, `quoted`",
+    "   - `jid`, `isGroup`, `sender`, `senderLid`, `senderPn`, `digits`, `pushName`, `isOwner`, `isAdmin`, `isBotAdmin`, `roomMeta`, `key`, `message`, `rawMessage`, `sock`, `runtime`, `prefix`, `alias`, `args`, `argText`, `text`, `kind`, `quoted`",
     "   - `pickMedia(kinds)` -> `{ kind, node, target, isQuoted } | null`",
     "   - `download(target)` -> `Promise<Buffer>`",
     "   - `reply(footer, opts)`, `ok(text)`, `err(text)`, `note(text)`, `plain(textOrPayload, opts)`",

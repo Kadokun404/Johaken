@@ -12,7 +12,7 @@ yuzuken/
 ├── banjin.json          pm2 ecosystem config
 ├── kaku/                engine internals (settei, shinzou, kura, hyomen, tsushin, seki, hashi, dogu, kensa)
 ├── scrape/              pure-fetch standalone scrapers
-├── waza/                26 *.js plugins (kihon, chie, baitai, heya, ne)
+├── waza/                27 *.js plugins (kihon, chie, baitai, heya, ne)
 ├── kiroku/              runtime state (ninsho, tana, ichiji, gomi, hokan, jotai.json, fuin.json)
 └── archive/             soft-deleted files created by `file del` (recoverable via `file restore`)
 ```
@@ -35,13 +35,14 @@ pm2 save
 
 ## display modes
 
-switch at runtime with `.style mode <footer|card|plain>` (owner only):
+switch at runtime with `.style mode <ad|footer|card|plain>` (owner only):
 
-- `footer` *(default)* — minimal `body.text` label, main output inside `interactiveMessage.footer.text`, optional native flow button (`single_select` on `.menu`).
+- `ad` *(default)* — compact `externalAdReply` square thumbnail + verified quoted `orderMessage` header (`interactiveMessage` menus keep their 16:9 banner + dropdown with the same `orderMessage` quote).
+- `footer` — minimal `body.text` label, main output inside `interactiveMessage.footer.text`, optional native flow button (`single_select` on `.menu`).
 - `card` — `extendedTextMessage` link preview card with plain fallback.
 - `plain` — clean plain text message.
 
-## commands (26)
+## commands (27)
 
 | category | id | aliases | note |
 | :--- | :--- | :--- | :--- |
@@ -58,6 +59,7 @@ switch at runtime with `.style mode <footer|card|plain>` (owner only):
 | `media` | `media.cat` | `cat`, `readfile`, `viewdoc` | preview code/text with Copy button or resend docs/media natively |
 | `media` | `media.pin` | `pin` | 20 HD Pinterest photos as one album with bookmark dedupe |
 | `media` | `media.tourl` | `tourl`, `upload` | upload media/files to direct URL with Copy URL button |
+| `media` | `media.xhamster` | `xh`, `xhamster` | xhamster video metadata/streams (1080p HLS & direct MP4) or search |
 | `media` | `media.deezer` | `deezer`, `dz` | deezer track/album/playlist/artist lookup & 30s MP3 preview |
 | `media` | `media.y2mate` | `y2mate`, `ym`, `ytdl` | youtube MP4 (up to 1080p) & MP3 via y2mate.sbs |
 | `room` | `room.join` | `join` | join via invite link + approval tracker |

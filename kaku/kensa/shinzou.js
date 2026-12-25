@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { proto } from "baileys";
 import sharp from "sharp";
 import { createDirs } from "#settei/michi.js";
+import { readConfig } from "#settei/kankyoku.js";
 import { YuzukenRuntime } from "#kaku/shinzou.js";
 import { decodeAction, decodeSender, decodeText } from "#tsushin/kaidoku.js";
 import { toPng, toSticker } from "#hashi/harigami.js";
@@ -504,4 +506,211 @@ test("SheetBuilder relays cta_url and cta_call buttons with native_flow nodes", 
     phone_number: "+15550100"
   });
   assert.equal(relay.opts?.additionalNodes?.[0]?.tag, "biz");
+});
+
+test("serialized Frame (m) and Quoted wrap nested protobuf objects cleanly for ! m eval inspect", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yuzuken-wrap-"));
+  const base = createDirs(rootDir);
+  const runtime = new YuzukenRuntime({
+    rootDir,
+    dirsOverride: {
+      ...base,
+      data: tmp,
+      auth: path.join(tmp, "ninsho"),
+      db: path.join(tmp, "tana"),
+      cache: path.join(tmp, "ichiji"),
+      trash: path.join(tmp, "gomi"),
+      pairingFile: path.join(tmp, "tsunagi.txt"),
+      botModeFile: path.join(tmp, "jotai.json"),
+      lockFile: path.join(tmp, "fuin.json"),
+      customThumbFile: path.join(tmp, "monsho.jpg")
+    },
+    env: {
+      ...process.env,
+      YUZUKEN_DRY_RUN: "1",
+      DISPLAY_MODE: "footer",
+      OWNER_NUMBERS: "6280000000001",
+      LOG_LEVEL: "error"
+    }
+  });
+  await runtime.init();
+  const sock = mockSock();
+
+  const sendExpr = async (expr) => {
+    const raw = proto.WebMessageInfo.decode(
+      proto.WebMessageInfo.encode({
+        key: {
+          remoteJid: "6280000000001@s.whatsapp.net",
+          fromMe: false,
+          id: `W-${Date.now()}-${Math.random()}`
+        },
+        pushName: "Johaken",
+        messageTimestamp: 1798183800,
+        message: {
+          extendedTextMessage: {
+            text: expr,
+            contextInfo: {
+              stanzaId: "3EB068D56EBEA557A4E1BC",
+              participant: "6280000000002@s.whatsapp.net",
+              quotedMessage: {
+                audioMessage: {
+                  url: "https://mmg.whatsapp.net/v/t62.7114-24/sample.enc",
+                  mimetype: "audio/mp4",
+                  seconds: 120,
+                  ptt: false,
+                  waveform: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])
+                }
+              }
+            }
+          }
+        }
+      }).finish()
+    );
+    await runtime.ingest(raw, sock);
+    return lastFooter(sock);
+  };
+
+  try {
+    const mOut = await sendExpr("! m");
+    assert.ok(mOut.startsWith("Frame {"), `expected Frame header, got: ${mOut.slice(0, 60)}`);
+    assert.ok(!mOut.includes("```"), "expected output without triple-backtick fence");
+    assert.match(mOut, /key: \[MessageKey\]/);
+    assert.match(mOut, /message: \[Message\]/);
+    assert.match(mOut, /quoted: \[Quoted\]/);
+    assert.ok(mOut.length < 900, `expected compact ! m output (<900 chars), got ${mOut.length}`);
+    assert.doesNotMatch(mOut, /\b(sock|runtime|rawMessage|roomMeta):|\[Function/);
+
+    const msgOut = await sendExpr("! m.message");
+    assert.match(msgOut, /extendedTextMessage: \[ExtendedTextMessage\]/);
+
+    const extOut = await sendExpr("! m.message.extendedTextMessage");
+    assert.match(extOut, /contextInfo: \[ContextInfo\]/);
+
+    const qOut = await sendExpr("! m.quoted");
+    assert.ok(qOut.startsWith("Quoted {"), `expected Quoted header, got: ${qOut.slice(0, 60)}`);
+    assert.match(qOut, /message: \[Message\]/);
+    assert.doesNotMatch(qOut, /\braw:/);
+
+    const qMsgOut = await sendExpr("! m.quoted.message");
+    assert.match(qMsgOut, /audioMessage: \[AudioMessage\]/);
+
+    const qAudioOut = await sendExpr("! m.quoted.message.audioMessage");
+    assert.match(qAudioOut, /waveform: \[(?:Buffer \[Uint8Array\]|Buffer|Uint8Array)\]/);
+
+    const qWaveOut = await sendExpr("! m.quoted.message.audioMessage.waveform");
+    assert.match(qWaveOut, /01 02 03 04|1, 2, 3, 4/);
+  } finally {
+    await Promise.all([runtime.stores.people.flush(), runtime.stores.threads.flush()]);
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("default ad display mode sends compact externalAdReply with verified quoted orderMessage", async () => {
+  assert.equal(readConfig({}).displayMode, "ad");
+
+  const base = createDirs(rootDir);
+  const sqMeta = await sharp(base.squareThumbFile).metadata();
+  assert.equal(sqMeta.format, "jpeg");
+  assert.equal(sqMeta.width, 1024);
+  assert.equal(sqMeta.height, 1024);
+  const ptMeta = await sharp(base.portraitThumbFile).metadata();
+  assert.equal(ptMeta.format, "jpeg");
+  assert.equal(ptMeta.width, 576);
+  assert.equal(ptMeta.height, 1024);
+
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yuzuken-ad-"));
+  const envCopy = { ...process.env };
+  delete envCopy.DISPLAY_MODE;
+  const runtime = new YuzukenRuntime({
+    rootDir,
+    dirsOverride: {
+      ...base,
+      data: tmp,
+      auth: path.join(tmp, "ninsho"),
+      db: path.join(tmp, "tana"),
+      cache: path.join(tmp, "ichiji"),
+      trash: path.join(tmp, "gomi"),
+      pairingFile: path.join(tmp, "tsunagi.txt"),
+      botModeFile: path.join(tmp, "jotai.json"),
+      lockFile: path.join(tmp, "fuin.json"),
+      customThumbFile: path.join(tmp, "monsho.jpg")
+    },
+    env: {
+      ...envCopy,
+      YUZUKEN_DRY_RUN: "1",
+      OWNER_NUMBERS: "6280000000001",
+      LOG_LEVEL: "error"
+    }
+  });
+  await runtime.init();
+  const sock = mockSock();
+  const send = (text) =>
+    runtime.ingest(
+      {
+        key: { id: `AD-${Date.now()}-${Math.random()}`, remoteJid: "6280000000001@s.whatsapp.net", fromMe: false },
+        pushName: "Johaken",
+        message: { conversation: text }
+      },
+      sock
+    );
+
+  try {
+    // 1. .ping uses sendMessage with compact externalAdReply + quoted orderMessage
+    await send(".ping");
+    const pingItem = sock.sent[sock.sent.length - 1];
+    assert.equal(pingItem.kind, "send");
+    const extAd = pingItem.content?.contextInfo?.externalAdReply;
+    assert.ok(extAd, "expected externalAdReply on .ping");
+    assert.equal(extAd.title, "Yuzuken · Status");
+    assert.equal(extAd.mediaType, 1);
+    assert.equal(extAd.renderLargerThumbnail, false);
+    assert.equal(extAd.showAdAttribution, false);
+    assert.ok(Buffer.isBuffer(extAd.thumbnail));
+    assert.ok(extAd.thumbnail.length > 5_000 && extAd.thumbnail.length < 30_000);
+
+    const q = pingItem.opts?.quoted;
+    assert.equal(q?.key?.participant, "0@s.whatsapp.net");
+    assert.equal(q?.key?.remoteJid, "status@broadcast");
+    assert.equal(q?.message?.orderMessage?.orderTitle, "Yuzuken");
+    assert.equal(q?.message?.orderMessage?.message, "Yuzuken · Status");
+    assert.ok(Buffer.isBuffer(q?.message?.orderMessage?.thumbnail));
+    assert.ok(q.message.orderMessage.thumbnail.length > 5_000 && q.message.orderMessage.thumbnail.length < 30_000);
+
+    // 2. .menu keeps interactiveMessage dropdown + 16:9 banner + orderMessage quote
+    await send(".menu");
+    const menuItem = sock.sent[sock.sent.length - 1];
+    assert.equal(menuItem.kind, "relay");
+    assert.ok(menuItem.message?.interactiveMessage?.header?.imageMessage);
+    assert.ok(
+      menuItem.message?.interactiveMessage?.nativeFlowMessage?.buttons?.some((b) => b.name === "single_select")
+    );
+    assert.equal(menuItem.message?.interactiveMessage?.contextInfo?.remoteJid, "status@broadcast");
+    assert.ok(menuItem.message?.interactiveMessage?.contextInfo?.quotedMessage?.orderMessage);
+
+    // 3. style thumb off omits thumbnails; thumb on restores them
+    await send(".style thumb off");
+    await send(".ping");
+    const noThumbItem = sock.sent[sock.sent.length - 1];
+    assert.equal(noThumbItem.content?.contextInfo?.externalAdReply?.thumbnail, undefined);
+    assert.equal(noThumbItem.opts?.quoted?.message?.orderMessage?.thumbnail, undefined);
+
+    await send(".style thumb on");
+    await send(".ping");
+    const thumbRestored = sock.sent[sock.sent.length - 1];
+    assert.ok(Buffer.isBuffer(thumbRestored.content?.contextInfo?.externalAdReply?.thumbnail));
+    assert.ok(Buffer.isBuffer(thumbRestored.opts?.quoted?.message?.orderMessage?.thumbnail));
+
+    // 4. switching to footer and back to ad works cleanly
+    await send(".style mode footer");
+    await send(".ping");
+    assert.equal(sock.sent[sock.sent.length - 1].kind, "relay");
+
+    await send(".style mode ad");
+    await send(".ping");
+    assert.equal(sock.sent[sock.sent.length - 1].kind, "send");
+    assert.ok(sock.sent[sock.sent.length - 1].content?.contextInfo?.externalAdReply);
+  } finally {
+    await Promise.all([runtime.stores.people.flush(), runtime.stores.threads.flush()]);
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
 });

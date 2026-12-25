@@ -7,7 +7,8 @@ import {
   decodeText,
   isSelfFrame,
   phoneDigits,
-  unwrapMessage
+  unwrapMessage,
+  wrapInspect
 } from "#tsushin/kaidoku.js";
 import { quoteInfo, sendSurface } from "#hyomen/todoke.js";
 import { SheetBuilder } from "#hyomen/fuda.js";
@@ -64,14 +65,30 @@ function matchesAdmin(roomMeta, candidates = []) {
   return false;
 }
 
+class Frame {
+  constructor(props) {
+    Object.assign(this, props);
+  }
+}
+
+function defineHidden(target, props) {
+  const descriptors = {};
+  for (const [k, v] of Object.entries(props)) {
+    descriptors[k] = { value: v, enumerable: false, writable: true, configurable: true };
+  }
+  Object.defineProperties(target, descriptors);
+  return target;
+}
+
 export function createFrame({ rawMessage, sock, runtime, roomMeta = null }) {
   const key = rawMessage?.key || {};
   const jid = String(key.remoteJid || "");
   const isGroup = isJidGroup(jid);
-  const message = rawMessage?.message || null;
-  const kind = decodeKind(message);
-  const text = decodeText(message, kind);
-  const action = decodeAction(message);
+  const rawMsg = rawMessage?.message || null;
+  const message = unwrapMessage(rawMsg);
+  const kind = decodeKind(rawMsg);
+  const text = decodeText(rawMsg, kind);
+  const action = decodeAction(rawMsg);
   const sender = decodeSender(rawMessage, sock, runtime?.stores?.people);
   const quoted = decodeQuoted(rawMessage, sock, runtime?.stores?.caches, runtime?.stores?.people);
 
@@ -96,33 +113,40 @@ export function createFrame({ rawMessage, sock, runtime, roomMeta = null }) {
     });
   }
 
-  const frame = {
-    rawMessage,
+  const frame = new Frame({
     key,
     jid,
     isGroup,
     fromMe: Boolean(key.fromMe),
-    isSelfFrame: isSelfFrame(rawMessage),
-    kind,
-    text,
-    action,
-    quoted,
-    roomMeta,
     sender: sender.lid || sender.pn || jid,
-    senderLid: sender.lid,
-    senderPn: sender.pn,
+    ...(sender.lid ? { senderLid: sender.lid } : {}),
+    ...(sender.pn ? { senderPn: sender.pn } : {}),
     digits: sender.digits,
     pushName: sender.name,
     isOwner,
-    isAdmin,
-    isBotAdmin,
+    ...(isGroup ? { isAdmin, isBotAdmin } : {}),
+    kind,
+    text,
+    ...(action ? { action } : {}),
     prefix: "",
     alias: "",
     args: [],
     argText: "",
-    cmd: null,
+    message,
+    quoted
+  });
+
+  defineHidden(frame, {
+    rawMessage,
+    roomMeta,
     sock,
     runtime,
+    cmd: null,
+    isSelfFrame: isSelfFrame(rawMessage),
+    ...(!sender.lid ? { senderLid: null } : {}),
+    ...(!sender.pn ? { senderPn: null } : {}),
+    ...(!action ? { action: null } : {}),
+    ...(!isGroup ? { isAdmin: false, isBotAdmin: false } : {}),
 
     reply(footer, opts = {}) {
       return sendSurface(frame, { ...opts, footer });
@@ -324,7 +348,18 @@ export function createFrame({ rawMessage, sock, runtime, roomMeta = null }) {
       const node = target?.raw || target;
       return downloadMediaMessage(node, "buffer", {}, { reuploadRequest: sock?.updateMediaMessage });
     }
-  };
+  });
+
+  if (quoted) {
+    defineHidden(quoted, { download: () => frame.download(quoted) });
+  }
+
+  wrapInspect(rawMessage, { deep: true });
+  wrapInspect(message, { deep: true });
+  wrapInspect(key, { deep: true });
+  if (action) wrapInspect(action, { deep: true });
+  if (roomMeta) wrapInspect(roomMeta, { deep: false });
+  wrapInspect(frame, { deep: false });
 
   return frame;
 }

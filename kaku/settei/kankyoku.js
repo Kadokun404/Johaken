@@ -10,13 +10,13 @@ function parseDigits(raw) {
     .filter(Boolean);
 }
 
-const VALID_MODES = new Set(["footer", "card", "plain"]);
+const VALID_MODES = new Set(["ad", "footer", "card", "plain"]);
 
 export function readConfig(env = process.env) {
   const botName = env.BOT_NAME?.trim() || "Yuzuken";
   const tagline = env.BOT_TAGLINE?.trim() || "minimal whatsapp engine";
-  const rawMode = (env.DISPLAY_MODE || "footer").trim().toLowerCase();
-  const displayMode = VALID_MODES.has(rawMode) ? rawMode : "footer";
+  const rawMode = (env.DISPLAY_MODE || "ad").trim().toLowerCase();
+  const displayMode = VALID_MODES.has(rawMode) ? rawMode : "ad";
   const rawPair = (env.PAIRING_CODE || "").trim().toUpperCase();
 
   return {
