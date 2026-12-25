@@ -43,7 +43,7 @@ yuzuken.meta = {
   name: "Meta",
   cmd: ["info", "whoami", "roominfo"],
   desc: "Inspect sender or current group details",
-  category: "base",
+  category: "main",
   usage: "{p}info",
   guide: [
     ["{p}info", "Show group details in groups, or your profile in DM"],

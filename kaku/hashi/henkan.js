@@ -66,7 +66,7 @@ export function buildAdaptPrompt({
     "     name: \"ShortTitle\",",
     "     cmd: [\"primaryalias\"],",
     "     desc: \"Concise English description\",",
-    "     category: \"base\", // one of: base, intel, media, room, root, fun, tools",
+    "     category: \"main\", // one of: main, ai, downloader, media, tools, group, owner, fun",
     "     usage: \"{p}primaryalias\",",
     "     guide: [[\"{p}primaryalias\", \"Explain what this command does\"]],",
     "     examples: [\"{p}primaryalias\"]",

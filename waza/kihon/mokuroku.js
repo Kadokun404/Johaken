@@ -7,12 +7,30 @@ import {
 import { resolveMenuThumb } from "#hyomen/monsho.js";
 import { tone } from "#hyomen/hibiki.js";
 
+const GROUP_ALIASES = Object.freeze({
+  base: "main",
+  general: "main",
+  intel: "ai",
+  dl: "downloader",
+  download: "downloader",
+  tool: "tools",
+  room: "group",
+  root: "owner"
+});
+
+function findGroup(groups, raw) {
+  const key = String(raw || "").trim().toLowerCase();
+  if (!key) return null;
+  const canonical = GROUP_ALIASES[key] || key;
+  return groups.find((g) => g.name === canonical || g.name === key) || null;
+}
+
 function renderGroup(group, prefix) {
   const lines = group.commands.map((cmd) => {
     const primary = cmd.meta.cmd[0];
     return `${prefix}${primary.padEnd(10, " ")} ${cmd.meta.desc}`;
   });
-  return `${tone.title(group.name)}\n${lines.join("\n")}`;
+  return `${tone.group(group.name)}\n${lines.join("\n")}`;
 }
 
 function guideTargetFor(cmd, groupNames) {
@@ -25,7 +43,7 @@ function buildGuideButtons(groups, p, activeGroup = null) {
 
   if (activeGroup) {
     sections.push({
-      title: `${tone.title(activeGroup.name)} Commands`,
+      title: `${tone.group(activeGroup.name)} Commands`,
       rows: activeGroup.commands.map((c) => ({
         title: `${c.meta.name} (${p}${c.meta.cmd[0]})`,
         description: c.meta.desc.slice(0, 72),
@@ -38,7 +56,7 @@ function buildGuideButtons(groups, p, activeGroup = null) {
         ...groups
           .filter((g) => g.name !== activeGroup.name)
           .map((g) => ({
-            title: `${tone.title(g.name)} Guide`,
+            title: `${tone.group(g.name)} Guide`,
             description: `${g.count} command${g.count === 1 ? "" : "s"}`,
             id: `${p}guide ${g.name}`
           })),
@@ -54,7 +72,7 @@ function buildGuideButtons(groups, p, activeGroup = null) {
       title: "By Group",
       rows: [
         ...groups.map((g) => ({
-          title: `${tone.title(g.name)} Guide`,
+          title: `${tone.group(g.name)} Guide`,
           description: `${g.count} command${g.count === 1 ? "" : "s"} · ${g.commands.map((c) => c.meta.cmd[0]).join(", ")}`.slice(0, 72),
           id: `${p}guide ${g.name}`
         })),
@@ -122,10 +140,10 @@ const yuzuken = async (frame) => {
         thumb
       });
     }
-    const match = groups.find((g) => g.name === sub);
+    const match = findGroup(groups, sub);
     if (match) {
       return frame.reply(renderGroupGuide(match, p), {
-        head: `${bot} · Guide · ${tone.title(match.name)}`,
+        head: `${bot} · Guide · ${tone.group(match.name)}`,
         buttons: plain ? [] : buildGuideButtons(groups, p, match),
         plain,
         thumb
@@ -149,8 +167,8 @@ const yuzuken = async (frame) => {
 
   if (!target) {
     const overview = tone.pairs(
-      groups.map((g) => [tone.title(g.name), g.commands.map((c) => c.meta.cmd[0]).join(", ")]),
-      8
+      groups.map((g) => [tone.group(g.name), g.commands.map((c) => c.meta.cmd[0]).join(", ")]),
+      11
     );
     const footer = [
       `Hi ${frame.pushName} · ${total} commands`,
@@ -172,7 +190,7 @@ const yuzuken = async (frame) => {
                   title: "Groups",
                   rows: [
                     ...groups.map((g) => ({
-                      title: tone.title(g.name),
+                      title: tone.group(g.name),
                       description: `${g.count} commands`,
                       id: `${p}menu ${g.name}`
                     })),
@@ -201,13 +219,13 @@ const yuzuken = async (frame) => {
     return frame.reply(footer, { head: `${bot} · All (${total})`, plain, thumb });
   }
 
-  const match = groups.find((g) => g.name === target);
+  const match = findGroup(groups, target);
   if (!match) {
     const names = groups.map((g) => g.name).join(", ");
     return frame.note(`Unknown group '${target}'. Available: ${names}`, { plain });
   }
 
-  return frame.reply(renderGroup(match, p), { head: `${bot} · ${tone.title(match.name)}`, plain, thumb });
+  return frame.reply(renderGroup(match, p), { head: `${bot} · ${tone.group(match.name)}`, plain, thumb });
 };
 
 yuzuken.menu = true;
@@ -216,7 +234,7 @@ yuzuken.meta = {
   name: "Menu",
   cmd: ["menu", "help", "m", "guide"],
   desc: "Browse command groups, full list, or English feature guide",
-  category: "base",
+  category: "main",
   usage: "{p}menu [group | guide [group | command | all] | all | -t]",
   guide: [
     ["{p}menu", "Open main menu with group picker"],
@@ -227,7 +245,7 @@ yuzuken.meta = {
     ["{p}guide all", "Show full guide for every group"],
     ["{p}menu -t", "Send menu or guide as plain text"]
   ],
-  examples: ["{p}menu", "{p}guide", "{p}guide room", "{p}guide antilink", "{p}menu -t"]
+  examples: ["{p}menu", "{p}guide", "{p}guide group", "{p}guide antilink", "{p}menu -t"]
 };
 
 export default yuzuken;

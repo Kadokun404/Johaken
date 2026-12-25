@@ -176,7 +176,7 @@ yuzuken.meta = {
   name: "Ask",
   cmd: ["ai", "ask", "chat", "g", "gemini"],
   desc: "Multi-turn Gemini AI with voice note, session export/import, and rich view",
-  category: "intel",
+  category: "ai",
   usage: "{p}g <prompt | vn <prompt> | --rich <prompt> | -e [name] | -r | reset>",
   guide: [
     ["{p}g <question>", "Ask Gemini with multi-turn session memory"],

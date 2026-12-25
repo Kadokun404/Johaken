@@ -45,7 +45,7 @@ yuzuken.meta = {
   name: "Track",
   cmd: ["music", "spotify", "sp"],
   desc: "Lookup tracks via Deezer, iTunes, or Spotify oEmbed",
-  category: "media",
+  category: "downloader",
   usage: "{p}music <query | spotify url>",
   guide: [
     ["{p}music <song title>", "Find track info and audio preview"],

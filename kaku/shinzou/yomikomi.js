@@ -7,17 +7,26 @@ import { normalizeCommand, verifyCommand } from "#kaku/katachi.js";
 const CMD_SUFFIX = ".js";
 
 const CATEGORY_DIRS = Object.freeze({
+  main: "kihon",
   base: "kihon",
   kihon: "kihon",
+  ai: "chie",
   intel: "chie",
   chie: "chie",
+  downloader: "baitai",
+  dl: "baitai",
   media: "baitai",
   baitai: "baitai",
+  tools: "baitai",
+  group: "heya",
   room: "heya",
   heya: "heya",
+  owner: "ne",
   root: "ne",
   ne: "ne"
 });
+
+const GROUP_ORDER = Object.freeze(["main", "ai", "downloader", "media", "tools", "group", "owner", "root"]);
 
 const CORE_DIRS = new Set(["kihon", "chie", "baitai", "heya", "ne"]);
 
@@ -308,12 +317,19 @@ export class CommandLoader {
         result.push({ name, count: visible.length, commands: [...visible] });
         continue;
       }
-      if (name === "root" && !includeRoot) continue;
+      if ((name === "root" || name === "owner") && !includeRoot) continue;
       const visible = list.filter((c) => includeHidden || (c.menu !== false && !c.policy.hidden));
       if (!visible.length) continue;
       result.push({ name, count: visible.length, commands: [...visible] });
     }
-    return result.sort((a, b) => a.name.localeCompare(b.name));
+    return result.sort((a, b) => {
+      const ia = GROUP_ORDER.indexOf(a.name);
+      const ib = GROUP_ORDER.indexOf(b.name);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.name.localeCompare(b.name);
+    });
   }
 
   isDisabled(id) {

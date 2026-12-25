@@ -248,7 +248,7 @@ yuzuken.meta = {
   name: "Cat",
   cmd: ["cat", "readfile", "viewdoc"],
   desc: "Preview code/text with Copy button or resend documents and media natively",
-  category: "media",
+  category: "tools",
   usage: "{p}cat [ptt | -t]",
   guide: [
     ["{p}cat", "Reply to or caption a document, image, video, audio, sticker, or text"],

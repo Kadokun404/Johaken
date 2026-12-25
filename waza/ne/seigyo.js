@@ -183,7 +183,7 @@ const yuzuken = async (frame) => {
       ["Status", adapted ? (res.replaced ? "Adapted & Replaced" : "Adapted & Installed") : res.replaced ? "Replaced" : "Installed"],
       ["Plugin", `${cmd.id} (${cmd.meta.name})`],
       ["Path", `waza/${res.relPath}`],
-      ["Group", tone.title(cmd.meta.category)],
+      ["Group", tone.group(cmd.meta.category)],
       ["Menu", cmd.menu ? "Visible" : "Hidden"],
       ["Cmd", cmd.meta.cmd.map((a) => `${p}${a}`).join(", ")],
       ["Source", sourceLabel]
@@ -243,7 +243,7 @@ const yuzuken = async (frame) => {
         ["ID", cmd.id],
         ["Name", cmd.meta.name],
         ["Path", `waza/${relPath}`],
-        ["Group", tone.title(cmd.meta.category)],
+        ["Group", tone.group(cmd.meta.category)],
         ["Menu", cmd.menu ? "Visible" : "Hidden"],
         ["Aliases", cmd.meta.cmd.map((a) => `${p}${a}`).join(", ")],
         ["Desc", cmd.meta.desc],
@@ -418,7 +418,7 @@ yuzuken.meta = {
   name: "Plugin",
   cmd: ["plugin", "plugins", "pl", "cmd", "cmds", "mod"],
   desc: "Add, auto-adapt, replace, delete, inspect, reload, and manage plugins",
-  category: "root",
+  category: "owner",
   usage: "plugin <add|-a|del|-d|get|-g|list|info|reload|enable|disable|trash|restore|empty> [name] [-r|-c|--raw|-p|-t]",
   guide: [
     ["plugin -a [name]", "Install plugin from .js doc, reply, or inline; auto-adapts foreign plugins"],

@@ -124,7 +124,7 @@ yuzuken.meta = {
   name: "Sys",
   cmd: ["eval", "restart", "$", "!", "!!"],
   desc: "Owner shell exec, sync/async eval, and restart",
-  category: "root",
+  category: "owner",
   usage: "$ <shell> · ! <js> · !! <async js> · eval <js> · restart",
   examples: ["$ ls -la", "! 1 + 1", "!! await Promise.resolve(42)", "restart"]
 };

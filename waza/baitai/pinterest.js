@@ -212,7 +212,7 @@ yuzuken.meta = {
   name: "Pinterest",
   cmd: ["pin"],
   desc: "Send 20 HD Pinterest photos as an album without repeating previous results",
-  category: "media",
+  category: "downloader",
   usage: "{p}pin [video] <query>",
   guide: [
     ["{p}pin <query>", "Send 20 HD photos as one album (repeat same query for the next 20)"],

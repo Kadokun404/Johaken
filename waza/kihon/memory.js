@@ -23,7 +23,7 @@ yuzuken.meta = {
   name: "Memory",
   cmd: ["memory", "ram", "rss"],
   desc: "Inspect process RSS, heap, external memory, buffers, and uptime",
-  category: "base",
+  category: "main",
   usage: "{p}rss",
   guide: [["{p}rss", "Show Node.js RSS, heap, external memory, buffers, and uptime"]],
   examples: ["{p}rss", "{p}memory", "{p}ram"]

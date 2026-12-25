@@ -220,7 +220,7 @@ yuzuken.meta = {
   name: "ToURL",
   cmd: ["tourl", "upload"],
   desc: "Upload media or files to a direct URL with a Copy button",
-  category: "media",
+  category: "tools",
   usage: "{p}tourl [quax | pomf | tmp | -t]",
   guide: [
     ["{p}tourl", "Reply to or caption any image, video, audio, sticker, document, or text"],

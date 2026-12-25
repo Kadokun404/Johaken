@@ -97,7 +97,7 @@ yuzuken.meta = {
   name: "NoLink",
   cmd: ["antilink", "nolink"],
   desc: "Auto-delete group links with optional 3-strike auto-kick",
-  category: "room",
+  category: "group",
   usage: "{p}antilink <on|off|status|action delete|strike|kick|warn|max <1-10>|reset [@user]|scope wa|all>",
   guide: [
     ["{p}antilink status", "Check current state, action, scope, and warnings"],

@@ -51,4 +51,23 @@ function stripFence(raw) {
   return match ? match[1] : s;
 }
 
-export const tone = { title, pairs, bytes, uptime, bar, stamp, stripFence };
+const GROUP_LABELS = Object.freeze({
+  main: "Main",
+  ai: "AI",
+  downloader: "Downloader",
+  media: "Media",
+  tools: "Tools",
+  group: "Group",
+  owner: "Owner",
+  base: "Main",
+  intel: "AI",
+  room: "Group",
+  root: "Owner"
+});
+
+function group(name) {
+  const key = String(name || "").trim().toLowerCase();
+  return GROUP_LABELS[key] || title(key);
+}
+
+export const tone = { title, group, pairs, bytes, uptime, bar, stamp, stripFence };

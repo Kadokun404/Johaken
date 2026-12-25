@@ -34,7 +34,7 @@ yuzuken.meta = {
   name: "Ping",
   cmd: ["ping", "status", "sys", "mem"],
   desc: "Check latency, uptime, and host memory",
-  category: "base",
+  category: "main",
   usage: "{p}ping",
   guide: [["{p}ping", "Check bot latency, uptime, and host RAM usage"]],
   examples: ["{p}ping", "{p}status"]

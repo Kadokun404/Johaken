@@ -714,3 +714,131 @@ test("default ad display mode sends compact externalAdReply with verified quoted
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("clean category ordering, legacy aliases, and reply manager (custom -a/-d, default)", async () => {
+  const base = createDirs(rootDir);
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yuzuken-reply-"));
+  const envCopy = { ...process.env };
+  delete envCopy.DISPLAY_MODE;
+  const runtime = new YuzukenRuntime({
+    rootDir,
+    dirsOverride: {
+      ...base,
+      data: tmp,
+      auth: path.join(tmp, "ninsho"),
+      db: path.join(tmp, "tana"),
+      cache: path.join(tmp, "ichiji"),
+      trash: path.join(tmp, "gomi"),
+      pairingFile: path.join(tmp, "tsunagi.txt"),
+      botModeFile: path.join(tmp, "jotai.json"),
+      lockFile: path.join(tmp, "fuin.json"),
+      customThumbFile: path.join(tmp, "monsho.jpg")
+    },
+    env: {
+      ...envCopy,
+      YUZUKEN_DRY_RUN: "1",
+      OWNER_NUMBERS: "6280000000001",
+      LOG_LEVEL: "error"
+    }
+  });
+  await runtime.init();
+  const sock = mockSock();
+  const send = (text, { jid = "6280000000001@s.whatsapp.net", participant = undefined } = {}) =>
+    runtime.ingest(
+      {
+        key: { id: `RM-${Date.now()}-${Math.random()}`, remoteJid: jid, participant, fromMe: false },
+        pushName: "Johaken",
+        message: { conversation: text }
+      },
+      sock
+    );
+
+  try {
+    // 1. Menu displays clean ordered categories, uppercase AI, hides Owner/reply
+    await send(".menu");
+    const menuFooter = lastFooter(sock);
+    assert.match(menuFooter, /Main\s+/);
+    assert.match(menuFooter, /AI\s+/);
+    assert.doesNotMatch(menuFooter, /\bAi\b|\bOwner\b|\breply\b/);
+    const order = ["Main", "AI", "Downloader", "Media", "Tools", "Group"].map((lbl) =>
+      menuFooter.indexOf(lbl)
+    );
+    assert.ok(order.every((i) => i >= 0), `missing category in menu: ${menuFooter}`);
+    for (let i = 1; i < order.length; i++) {
+      assert.ok(order[i - 1] < order[i], `categories out of order: ${order}`);
+    }
+
+    // Both canonical and legacy category names resolve
+    await send(".menu main");
+    assert.match(lastFooter(sock), /ping/);
+    await send(".menu base");
+    assert.match(lastFooter(sock), /ping/);
+    await send(".menu downloader");
+    assert.match(lastFooter(sock), /play/);
+    await send(".menu group");
+    assert.match(lastFooter(sock), /antilink/);
+    await send(".guide ai");
+    assert.match(lastFooter(sock), /Guide|g <question>|gemini/i);
+    await send(".menu guide room");
+    assert.match(lastFooter(sock), /antilink action strike/);
+
+    // 2. Reply status initially shows Custom (Ad) active
+    await send(".reply");
+    const statusText = lastFooter(sock);
+    assert.match(statusText, /Custom \(Ad\)/);
+    assert.match(statusText, /Custom\s+Active/);
+    assert.match(statusText, /Order\s+On/);
+    assert.match(statusText, /Thumb\s+On/);
+
+    // 3. reply default -> plain text, standard user quote, no orderMessage, no thumbnail
+    await send(".reply default");
+    assert.equal(runtime.stores.style.get().mode, "plain");
+    assert.equal(runtime.stores.style.get().thumbnail, false);
+
+    await send(".ping");
+    const plainPing = sock.sent[sock.sent.length - 1];
+    assert.equal(plainPing.kind, "send");
+    assert.equal(plainPing.content?.contextInfo?.externalAdReply, undefined);
+    assert.equal(plainPing.opts?.quoted?.message?.orderMessage, undefined);
+    assert.equal(plainPing.opts?.quoted?.key?.remoteJid, "6280000000001@s.whatsapp.net");
+
+    await send(".menu");
+    const plainMenu = sock.sent[sock.sent.length - 1];
+    assert.equal(plainMenu.kind, "send");
+    assert.equal(plainMenu.content?.contextInfo?.externalAdReply, undefined);
+    assert.equal(plainMenu.opts?.quoted?.message?.orderMessage, undefined);
+    assert.equal(plainMenu.content?.image, undefined);
+
+    // 4. reply custom -a -> reactivates ad mode + orderMessage + thumbnail
+    await send(".reply custom -a");
+    assert.equal(runtime.stores.style.get().mode, "ad");
+    assert.equal(runtime.stores.style.get().thumbnail, true);
+    await send(".ping");
+    const customPing = sock.sent[sock.sent.length - 1];
+    assert.equal(customPing.kind, "send");
+    assert.ok(customPing.content?.contextInfo?.externalAdReply);
+    assert.ok(Buffer.isBuffer(customPing.content.contextInfo.externalAdReply.thumbnail));
+    assert.ok(customPing.opts?.quoted?.message?.orderMessage);
+    assert.ok(Buffer.isBuffer(customPing.opts.quoted.message.orderMessage.thumbnail));
+
+    // 5. reply custom -d -> disables custom reply (footer mode, standard user quote)
+    await send(".reply custom -d");
+    assert.equal(runtime.stores.style.get().mode, "footer");
+    await send(".ping");
+    const footerPing = sock.sent[sock.sent.length - 1];
+    assert.equal(footerPing.kind, "relay");
+    assert.equal(footerPing.message?.interactiveMessage?.contextInfo?.externalAdReply, undefined);
+    assert.equal(footerPing.message?.interactiveMessage?.contextInfo?.quotedMessage?.orderMessage, undefined);
+
+    // 6. Non-owner is denied
+    await send(".reply default", {
+      jid: "120363000000000001@g.us",
+      participant: "6285555555555@s.whatsapp.net"
+    });
+    assert.match(lastFooter(sock), /Owner access only/);
+    assert.equal(runtime.stores.style.get().mode, "footer");
+  } finally {
+    await Promise.all([runtime.stores.people.flush(), runtime.stores.threads.flush()]);
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

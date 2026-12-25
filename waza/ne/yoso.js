@@ -83,7 +83,7 @@ yuzuken.meta = {
   name: "Style",
   cmd: ["style", "theme"],
   desc: "Switch display surface mode, menu thumbnail, and preview metadata",
-  category: "root",
+  category: "owner",
   usage: "{p}style <show | mode ad|footer|card|plain | thumb [on|off|reset] | title <t> | desc <d> | url <u> | reset>",
   examples: ["{p}style show", "{p}style mode ad", "{p}style mode footer", "{p}style thumb off"]
 };

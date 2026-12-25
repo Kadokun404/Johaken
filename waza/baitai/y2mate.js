@@ -97,7 +97,7 @@ yuzuken.meta = {
   name: "Y2Mate",
   cmd: ["y2mate", "ym", "ytdl"],
   desc: "Fetch YouTube MP4 (up to 1080p) and MP3 download links via y2mate.sbs",
-  category: "media",
+  category: "downloader",
   usage: "{p}y2mate <youtube url> [1080p|720p|mp3] [-dl]",
   guide: [
     ["{p}y2mate <url>", "Get 1080p MP4 download link and available formats"],

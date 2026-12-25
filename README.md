@@ -35,44 +35,45 @@ pm2 save
 
 ## display modes
 
-switch at runtime with `.style mode <ad|footer|card|plain>` (owner only):
+switch at runtime with `.style mode <ad|footer|card|plain>` or `.reply custom -a | -d | default` (owner only):
 
 - `ad` *(default)* — compact `externalAdReply` square thumbnail + verified quoted `orderMessage` header (`interactiveMessage` menus keep their 16:9 banner + dropdown with the same `orderMessage` quote).
 - `footer` — minimal `body.text` label, main output inside `interactiveMessage.footer.text`, optional native flow button (`single_select` on `.menu`).
 - `card` — `extendedTextMessage` link preview card with plain fallback.
 - `plain` — clean plain text message.
 
-## commands (27)
+## commands (28)
 
 | category | id | aliases | note |
 | :--- | :--- | :--- | :--- |
-| `base` | `base.menu` | `menu`, `help`, `m`, `guide` | browse groups, `.guide [group \| cmd \| all]`, `all`, or `-t` plain |
-| `base` | `base.ping` | `ping`, `status`, `sys`, `mem` | latency, uptime, heap, host ram |
-| `base` | `base.runtime` | `runtime`, `uptime`, `rt` | bot uptime, host uptime, and runtime environment |
-| `base` | `base.memory` | `memory`, `ram`, `rss` | node.js heap, rss, and host ram usage |
-| `base` | `base.os` | `os`, `spec`, `host` | host os, cpu, memory, and disk specs |
-| `base` | `base.meta` | `info`, `whoami`, `roominfo` | sender or group details |
-| `intel` | `intel.ask` | `ai`, `ask`, `chat`, `g`, `gemini` | keyless gemini web sessions, `vn` voice note, `--rich`, `-e`/`-r` export/import, `reset` |
-| `media` | `media.yt` | `play`, `yt`, `ytv`, `ytmp4`, `yts`, `shorts` | youtube search & audio/video/shorts with 3-layer cache |
-| `media` | `media.track` | `music`, `spotify`, `sp` | deezer, itunes, spotify oembed |
+| `main` | `base.menu` | `menu`, `help`, `m`, `guide` | browse groups, `.guide [group \| cmd \| all]`, `all`, or `-t` plain |
+| `main` | `base.ping` | `ping`, `status`, `sys`, `mem` | latency, uptime, heap, host ram |
+| `main` | `base.runtime` | `runtime`, `uptime`, `rt` | bot uptime, host uptime, and runtime environment |
+| `main` | `base.memory` | `memory`, `ram`, `rss` | node.js heap, rss, and host ram usage |
+| `main` | `base.os` | `os`, `spec`, `host` | host os, cpu, memory, and disk specs |
+| `main` | `base.meta` | `info`, `whoami`, `roominfo` | sender or group details |
+| `ai` | `intel.ask` | `ai`, `ask`, `chat`, `g`, `gemini` | keyless gemini web sessions, `vn` voice note, `--rich`, `-e`/`-r` export/import, `reset` |
+| `downloader` | `media.yt` | `play`, `yt`, `ytv`, `ytmp4`, `yts`, `shorts` | youtube search & audio/video/shorts with 3-layer cache |
+| `downloader` | `media.track` | `music`, `spotify`, `sp` | deezer, itunes, spotify oembed |
+| `downloader` | `media.pin` | `pin` | 20 HD Pinterest photos as one album with bookmark dedupe |
+| `downloader` | `media.deezer` | `deezer`, `dz` | deezer track/album/playlist/artist lookup & 30s MP3 preview |
+| `downloader` | `media.y2mate` | `y2mate`, `ym`, `ytdl` | youtube MP4 (up to 1080p) & MP3 via y2mate.sbs |
 | `media` | `media.webp` | `sticker`, `s`, `toimg` | png/image ↔ 512×512 webp sticker |
-| `media` | `media.cat` | `cat`, `readfile`, `viewdoc` | preview code/text with Copy button or resend docs/media natively |
-| `media` | `media.pin` | `pin` | 20 HD Pinterest photos as one album with bookmark dedupe |
-| `media` | `media.tourl` | `tourl`, `upload` | upload media/files to direct URL with Copy URL button |
 | `media` | `media.xhamster` | `xh`, `xhamster` | xhamster video metadata/streams (1080p HLS & direct MP4) or search |
-| `media` | `media.deezer` | `deezer`, `dz` | deezer track/album/playlist/artist lookup & 30s MP3 preview |
-| `media` | `media.y2mate` | `y2mate`, `ym`, `ytdl` | youtube MP4 (up to 1080p) & MP3 via y2mate.sbs |
-| `room` | `room.join` | `join` | join via invite link + approval tracker |
-| `room` | `room.greet` | `welcome`, `greet` | join/leave templates |
-| `room` | `room.nolink` | `antilink`, `nolink` | delete default, optional 3-strike auto-kick / kick / warn |
-| `room` | `room.manage` | `room`, `group`, `hidetag`, `tagall`, `kick`, `promote`, `demote` | room moderation |
-| `root` | `root.prefix` | `prefix` | owner multi-prefix + bypass prefix; users require default `.` |
-| `root` | `root.mode` | `self`, `public`, `lock`, `unlock`, `mode` | persistent self/public & lock/unlock (no-prefix) |
-| `root` | `root.backup` | `backup`, `bk`, `zip` | create & send zip backups (`code`, `db`, `full`, `auth`, `list`, `get`, `clean`) |
-| `root` | `root.cmdctl` | `plugin`, `plugins`, `pl`, `cmd`, `cmds`, `mod` | `yuzuken.meta` plugin manager (`-a` auto-adapts foreign plugins, `-c`/`--adapt`, `--raw`, `-d`, `-g`/`-t`, `-r`, `-p`, `info`, `list`, `reload`, `restore`) |
-| `root` | `root.file` | `file`, `files`, `fs`, `fm` | root file manager (`ls`, `cat`, `get`, `add`/`-a`, `replace`/`-r`, `mv`/`rename`, `cp`, `mkdir`, `del`/`-d` → `archive/`, `archive`, `restore`, `empty`) |
-| `root` | `root.style` | `style`, `theme` | surface mode, menu thumbnail (`style thumb`), & preview metadata |
-| `root` | `root.sys` | `$`, `!`, `!!`, `eval`, `restart` | owner shell exec, sync/async eval, & reboot (hidden from menu) |
+| `tools` | `media.cat` | `cat`, `readfile`, `viewdoc` | preview code/text with Copy button or resend docs/media natively |
+| `tools` | `media.tourl` | `tourl`, `upload` | upload media/files to direct URL with Copy URL button |
+| `group` | `room.join` | `join` | join via invite link + approval tracker |
+| `group` | `room.greet` | `welcome`, `greet` | join/leave templates |
+| `group` | `room.nolink` | `antilink`, `nolink` | delete default, optional 3-strike auto-kick / kick / warn |
+| `group` | `room.manage` | `room`, `group`, `hidetag`, `tagall`, `kick`, `promote`, `demote` | room moderation |
+| `owner` | `root.prefix` | `prefix` | owner multi-prefix + bypass prefix; users require default `.` |
+| `owner` | `root.mode` | `self`, `public`, `lock`, `unlock`, `mode` | persistent self/public & lock/unlock (no-prefix) |
+| `owner` | `root.reply` | `reply`, `rep` | manage custom reply (`custom -a`, `custom -d`) or plain `default` (no orderMessage/thumbnail) |
+| `owner` | `root.backup` | `backup`, `bk`, `zip` | create & send zip backups (`code`, `db`, `full`, `auth`, `list`, `get`, `clean`) |
+| `owner` | `root.cmdctl` | `plugin`, `plugins`, `pl`, `cmd`, `cmds`, `mod` | `yuzuken.meta` plugin manager (`-a` auto-adapts foreign plugins, `-c`/`--adapt`, `--raw`, `-d`, `-g`/`-t`, `-r`, `-p`, `info`, `list`, `reload`, `restore`) |
+| `owner` | `root.file` | `file`, `files`, `fs`, `fm` | root file manager (`ls`, `cat`, `get`, `add`/`-a`, `replace`/`-r`, `mv`/`rename`, `cp`, `mkdir`, `del`/`-d` → `archive/`, `archive`, `restore`, `empty`) |
+| `owner` | `root.style` | `style`, `theme` | surface mode, menu thumbnail (`style thumb`), & preview metadata |
+| `owner` | `root.sys` | `$`, `!`, `!!`, `eval`, `restart` | owner shell exec, sync/async eval, & reboot (hidden from menu) |
 
 ## plugin format
 

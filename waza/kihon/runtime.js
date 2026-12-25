@@ -28,7 +28,7 @@ yuzuken.meta = {
   name: "Runtime",
   cmd: ["runtime", "uptime", "rt"],
   desc: "Show bot uptime, host uptime, and runtime environment",
-  category: "base",
+  category: "main",
   usage: "{p}runtime",
   guide: [["{p}runtime", "Show bot uptime, host uptime, PID, mode, and plugin count"]],
   examples: ["{p}runtime", "{p}uptime"]

@@ -105,7 +105,7 @@ yuzuken.meta = {
   name: "Prefix",
   cmd: ["prefix"],
   desc: "Owner uses multi-prefix & bypass prefix; other users require default prefix",
-  category: "root",
+  category: "owner",
   usage: "prefix <status|owner on|off|owner noprefix on|off|owner add|del <sym>|on|off|set <sym>|reset|list> [--global]",
   examples: ["prefix status", "prefix owner add @", "prefix owner noprefix on", "prefix set !"]
 };

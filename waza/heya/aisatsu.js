@@ -36,7 +36,7 @@ yuzuken.meta = {
   name: "Greet",
   cmd: ["welcome", "greet"],
   desc: "Configure welcome and goodbye templates",
-  category: "room",
+  category: "group",
   usage: "{p}greet <on | off | status | setjoin <text> | setleave <text>>",
   guide: [
     ["{p}welcome status", "Check current greeting state and templates"],

@@ -53,7 +53,7 @@ yuzuken.meta = {
   name: "Mode",
   cmd: ["self", "public", "lock", "unlock", "mode"],
   desc: "Switch Self/Public access and Lock/Unlock bot state",
-  category: "root",
+  category: "owner",
   usage: "{p}self · {p}public · {p}lock [name] · {p}unlock [name] · {p}mode",
   examples: ["{p}self", "{p}public", "{p}lock", "{p}lock Yuzuken", "{p}unlock"]
 };

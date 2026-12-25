@@ -56,7 +56,7 @@ yuzuken.meta = {
   name: "Manage",
   cmd: ["room", "group", "hidetag", "tagall", "kick", "promote", "demote"],
   desc: "Open/close group, mention members, and manage roles",
-  category: "room",
+  category: "group",
   usage: "{p}room open|close · {p}hidetag <text> · {p}tagall · {p}kick/promote/demote @user",
   guide: [
     ["{p}room open / close", "Allow everyone or only admins to send messages"],

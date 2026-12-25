@@ -177,7 +177,7 @@ yuzuken.meta = {
   name: "Deezer",
   cmd: ["deezer", "dz"],
   desc: "Scrape Deezer track, album, playlist, or artist metadata and 30s MP3 previews",
-  category: "media",
+  category: "downloader",
   usage: "{p}dz <deezer url | query> [track|album|artist|playlist] [-dl]",
   guide: [
     ["{p}dz <url>", "Lookup Deezer track, album, playlist, or artist link"],

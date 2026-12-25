@@ -112,7 +112,7 @@ yuzuken.meta = {
   name: "YouTube",
   cmd: ["play", "yt", "ytv", "ytmp4", "yts", "shorts"],
   desc: "Search YouTube and download audio, HD MP4 video, or Shorts with instant cache",
-  category: "media",
+  category: "downloader",
   usage: "{p}play <query | url> · {p}ytv <query | url> · {p}shorts <query | url>",
   guide: [
     ["{p}play <query or url>", "Download YouTube audio (MP3/M4A) with 3-layer instant cache"],

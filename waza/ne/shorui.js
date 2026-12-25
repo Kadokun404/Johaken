@@ -340,7 +340,7 @@ yuzuken.meta = {
   name: "File",
   cmd: ["file", "files", "fs", "fm"],
   desc: "Manage files across project root with archive/ recovery",
-  category: "root",
+  category: "owner",
   usage: "file <ls|cat|get|add|replace|del|mv|cp|mkdir|info|archive|restore|empty> [path] [-r|-p]",
   examples: [
     "file ls",

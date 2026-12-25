@@ -109,7 +109,7 @@ yuzuken.meta = {
   name: "Backup",
   cmd: ["backup", "bk", "zip"],
   desc: "Create and send zip backups of source, database, or session",
-  category: "root",
+  category: "owner",
   usage: "{p}backup [code | db | full | auth | list | get <n|name> | clean]",
   examples: ["{p}backup", "{p}backup full", "{p}backup db", "{p}backup list"]
 };

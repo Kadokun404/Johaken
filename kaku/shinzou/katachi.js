@@ -35,11 +35,11 @@ function slug(s) {
 }
 
 const DIR_TO_CATEGORY = Object.freeze({
-  kihon: "base",
-  chie: "intel",
+  kihon: "main",
+  chie: "ai",
   baitai: "media",
-  heya: "room",
-  ne: "root"
+  heya: "group",
+  ne: "owner"
 });
 
 export function normalizeCommand(exported, filePath = "") {
@@ -92,7 +92,7 @@ export function normalizeCommand(exported, filePath = "") {
       ? exported.menu
       : typeof metaRaw.menu === "boolean"
         ? metaRaw.menu
-        : !policyRaw.hidden && category !== "root";
+        : !policyRaw.hidden && category !== "root" && category !== "owner";
 
   const policy = Object.freeze({
     ...DEFAULT_POLICY,

@@ -63,7 +63,7 @@ yuzuken.meta = {
   name: "OS",
   cmd: ["os", "spec", "host"],
   desc: "Inspect host OS, CPU, memory, and disk specs",
-  category: "base",
+  category: "main",
   usage: "{p}os",
   guide: [["{p}os", "Show host OS, CPU, RAM, disk usage, and Node version"]],
   examples: ["{p}os", "{p}spec"]

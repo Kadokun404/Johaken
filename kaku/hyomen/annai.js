@@ -71,7 +71,7 @@ export function renderManual(cmd, prefix = ".") {
   const { name, category, cmd: aliases, desc } = cmd.meta;
   const rows = tone.pairs(
     [
-      ["Group", tone.title(category)],
+      ["Group", tone.group(category)],
       ["Aliases", aliases.map((a) => `${p}${a}`).join(", ")],
       ["Access", policyTags(cmd.policy)]
     ],
@@ -115,10 +115,10 @@ export function renderGuideOverview(groups, prefix = ".") {
       const ownerTag = cmd.policy?.ownerOnly ? " (Owner)" : "";
       return `• ${p}${primary}${aliasHint} — ${cmd.meta.desc}${ownerTag}`;
     });
-    return `── ${tone.title(group.name)} (${group.count})\n${entries.join("\n")}`;
+    return `── ${tone.group(group.name)} (${group.count})\n${entries.join("\n")}`;
   });
 
-  const footer = `Try: ${p}guide room · ${p}guide antilink · ${p}guide ai · ${p}guide all`;
+  const footer = `Try: ${p}guide group · ${p}guide downloader · ${p}guide ai · ${p}guide all`;
   return `${header}\n\n${sections.join("\n\n")}\n\n${footer}`;
 }
 
@@ -135,7 +135,7 @@ export function renderFullGuide(groups, prefix = ".") {
   const header = `Full feature guide (${total} commands). Type ${p}guide <group> or ${p}guide <command> for a shorter view.`;
   const sections = groups.map((group) => {
     const blocks = group.commands.map((cmd, idx) => renderCommandBlock(cmd, idx, p));
-    return `━━ ${tone.title(group.name)} (${group.count}) ━━\n\n${blocks.join("\n\n")}`;
+    return `━━ ${tone.group(group.name)} (${group.count}) ━━\n\n${blocks.join("\n\n")}`;
   });
   return `${header}\n\n${sections.join("\n\n")}`;
 }

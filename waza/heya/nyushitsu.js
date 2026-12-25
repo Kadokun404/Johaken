@@ -146,7 +146,7 @@ yuzuken.meta = {
   name: "Join",
   cmd: ["join"],
   desc: "Join WhatsApp group via invite link with approval tracking",
-  category: "room",
+  category: "group",
   usage: "{p}join <invite-link> · reply link · {p}join pending | clear",
   guide: [
     ["{p}join <invite-link>", "Join a group directly or track pending approval (or reply to link)"],
