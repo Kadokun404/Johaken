@@ -78,69 +78,11 @@ export async function sendSurface(frame, opts = {}) {
   if (
     opts.plain ||
     style.mode === "plain" ||
-    (hasMentions && !buttons.length && style.mode !== "ad") ||
-    (style.mode !== "ad" && typeof sock.relayMessage !== "function")
+    (hasMentions && !buttons.length) ||
+    typeof sock.relayMessage !== "function"
   ) {
     const payload = hasMentions ? { text: plainText, mentions } : { text: plainText };
     return sock.sendMessage(jid, payload, quoteOpt);
-  }
-
-  const loadAdThumb = async () => {
-    if (style.thumbnail === false) return null;
-    try {
-      const sq = await resolveSquareThumb(runtime?.dirs);
-      return sq ? await prepareAdThumb(sq) : null;
-    } catch (thumbErr) {
-      runtime?.log?.warn?.(`surface thumb (ad): ${thumbErr.message}`);
-      return null;
-    }
-  };
-
-  if (style.mode === "ad" && !buttons.length) {
-    const adThumbBuf = await loadAdThumb();
-    const botLabel = String(style.title || runtime?.config?.botName || "Yuzuken").trim();
-    const adTitle = String(
-      opts.title ||
-        (head && !head.toLowerCase().startsWith(botLabel.toLowerCase())
-          ? `${botLabel} · ${head}`
-          : head || botLabel)
-    ).trim();
-    const adBody = String(
-      opts.description || style.description || runtime?.config?.tagline || ""
-    ).trim();
-    const adUrl = String(
-      opts.url || style.url || runtime?.config?.link?.url || "https://yuzuken.dev"
-    ).trim();
-    const externalAdReply = {
-      title: adTitle,
-      body: adBody,
-      mediaType: 1,
-      ...(adThumbBuf ? { thumbnail: adThumbBuf } : {}),
-      sourceUrl: adUrl,
-      renderLargerThumbnail: false,
-      showAdAttribution: false
-    };
-    const orderQuote =
-      opts.quoted === false
-        ? undefined
-        : buildOrderQuote({
-            title: botLabel,
-            message: head || botLabel,
-            thumbnail: adThumbBuf
-          });
-
-    return sock.sendMessage(
-      jid,
-      {
-        text: plainText,
-        ...(hasMentions ? { mentions } : {}),
-        contextInfo: {
-          ...(hasMentions ? { mentionedJid: mentions } : {}),
-          externalAdReply
-        }
-      },
-      orderQuote ? { quoted: orderQuote } : {}
-    );
   }
 
   if (style.mode === "card") {
@@ -198,17 +140,52 @@ export async function sendSurface(frame, opts = {}) {
       runtime?.log?.warn?.(`surface thumb (footer): ${thumbErr.message}`);
     }
   }
-  const quoteTarget =
-    opts.quoted === false
-      ? null
-      : style.mode === "ad"
-        ? buildOrderQuote({
-            title: String(style.title || runtime?.config?.botName || "Yuzuken").trim(),
-            message: head || String(style.title || runtime?.config?.botName || "Yuzuken").trim(),
-            thumbnail: await loadAdThumb()
-          })
-        : rawMessage;
-  const ctxInfo = quoteInfo(quoteTarget, mentions);
+  let quoteTarget = opts.quoted === false ? null : rawMessage;
+  let externalAdReply;
+
+  if (style.mode === "ad") {
+    let adThumbBuf = null;
+    if (style.thumbnail !== false) {
+      try {
+        const sq = await resolveSquareThumb(runtime?.dirs);
+        adThumbBuf = sq ? await prepareAdThumb(sq) : null;
+      } catch (thumbErr) {
+        runtime?.log?.warn?.(`surface thumb (ad): ${thumbErr.message}`);
+      }
+    }
+    const botLabel = String(style.title || runtime?.config?.botName || "Yuzuken").trim();
+    const adTitle = String(
+      opts.title ||
+        (head && !head.toLowerCase().startsWith(botLabel.toLowerCase())
+          ? `${botLabel} · ${head}`
+          : head || botLabel)
+    ).trim();
+    const adBody = String(
+      opts.description || style.description || runtime?.config?.tagline || ""
+    ).trim();
+    const adUrl = String(
+      opts.url || style.url || runtime?.config?.link?.url || "https://yuzuken.dev"
+    ).trim();
+    externalAdReply = {
+      title: adTitle,
+      body: adBody,
+      mediaType: 1,
+      ...(adThumbBuf ? { thumbnail: adThumbBuf } : {}),
+      sourceUrl: adUrl,
+      renderLargerThumbnail: false,
+      showAdAttribution: false
+    };
+    if (opts.quoted !== false) {
+      quoteTarget = buildOrderQuote({
+        title: botLabel,
+        message: head || botLabel,
+        thumbnail: adThumbBuf
+      });
+    }
+  }
+
+  const baseCtx = quoteInfo(quoteTarget, mentions);
+  const ctxInfo = externalAdReply ? { ...(baseCtx || {}), externalAdReply } : baseCtx;
   if (ctxInfo) interactiveMessage.contextInfo = ctxInfo;
 
   try {
