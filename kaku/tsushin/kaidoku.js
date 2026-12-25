@@ -1,3 +1,4 @@
+import util from "node:util";
 import {
   areJidsSameUser,
   getContentType,
@@ -178,6 +179,74 @@ export function decodeSender(raw, sock, people) {
   return { lid: lid || null, pn: pn || null, digits, name: name || stored?.name || "user" };
 }
 
+const INSPECT_CUSTOM = util.inspect.custom;
+
+function shallowInspect(_depth, opts, inspect) {
+  return inspect(this, { ...opts, customInspect: false, depth: 0 });
+}
+
+function isLeafValue(val) {
+  if (!val || typeof val !== "object") return true;
+  if (
+    ArrayBuffer.isView(val) ||
+    val instanceof Date ||
+    val instanceof RegExp ||
+    val instanceof Map ||
+    val instanceof Set ||
+    val instanceof WeakMap ||
+    val instanceof WeakSet ||
+    val instanceof Promise ||
+    val instanceof Error
+  ) {
+    return true;
+  }
+  if (val.constructor?.name === "Long") return true;
+  return false;
+}
+
+export function wrapInspect(root, { deep = true } = {}, seen = new WeakSet()) {
+  if (isLeafValue(root) || seen.has(root)) return root;
+  seen.add(root);
+
+  if (
+    !Array.isArray(root) &&
+    Object.isExtensible(root) &&
+    !Object.prototype.hasOwnProperty.call(root, INSPECT_CUSTOM)
+  ) {
+    Object.defineProperty(root, INSPECT_CUSTOM, {
+      value: shallowInspect,
+      enumerable: false,
+      configurable: true
+    });
+  }
+
+  if (!deep) return root;
+
+  if (Array.isArray(root)) {
+    for (let i = 0; i < root.length && i < 64; i++) {
+      wrapInspect(root[i], { deep: true }, seen);
+    }
+    return root;
+  }
+
+  for (const key of Object.keys(root)) {
+    wrapInspect(root[key], { deep: true }, seen);
+  }
+  return root;
+}
+
+class Quoted {
+  constructor(props, raw) {
+    Object.assign(this, props);
+    Object.defineProperty(this, "raw", {
+      value: raw,
+      enumerable: false,
+      writable: true,
+      configurable: true
+    });
+  }
+}
+
 export function decodeQuoted(raw, sock, caches, people) {
   const msg = unwrapMessage(raw?.message);
   const kind = decodeKind(msg);
@@ -197,16 +266,20 @@ export function decodeQuoted(raw, sock, caches, people) {
   );
   const person =
     (participant.endsWith("@lid") ? people?.byLid?.(participant) : people?.byPn?.(participant)) || null;
-
-  return {
-    key: { id, remoteJid, participant, fromMe },
-    message: resolved,
-    kind: qKind,
-    text: decodeText(resolved, qKind),
-    sender: participant,
-    digits: person?.pn ? phoneDigits(person.pn) : phoneDigits(participant),
-    raw: { key: { id, remoteJid, participant, fromMe }, message: resolved }
-  };
+  const qKey = { id, remoteJid, participant, fromMe };
+  const rawNode = wrapInspect({ key: qKey, message: resolved }, { deep: false });
+  const quoted = new Quoted(
+    {
+      key: qKey,
+      kind: qKind,
+      text: decodeText(resolved, qKind),
+      sender: participant,
+      digits: person?.pn ? phoneDigits(person.pn) : phoneDigits(participant),
+      message: resolved
+    },
+    rawNode
+  );
+  return wrapInspect(quoted);
 }
 
 export function isSelfFrame(raw) {

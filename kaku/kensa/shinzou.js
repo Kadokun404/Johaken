@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { proto } from "baileys";
 import sharp from "sharp";
 import { createDirs } from "#settei/michi.js";
 import { YuzukenRuntime } from "#kaku/shinzou.js";
@@ -504,4 +505,100 @@ test("SheetBuilder relays cta_url and cta_call buttons with native_flow nodes", 
     phone_number: "+15550100"
   });
   assert.equal(relay.opts?.additionalNodes?.[0]?.tag, "biz");
+});
+
+test("serialized Frame (m) and Quoted wrap nested protobuf objects cleanly for ! m eval inspect", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yuzuken-wrap-"));
+  const base = createDirs(rootDir);
+  const runtime = new YuzukenRuntime({
+    rootDir,
+    dirsOverride: {
+      ...base,
+      data: tmp,
+      auth: path.join(tmp, "ninsho"),
+      db: path.join(tmp, "tana"),
+      cache: path.join(tmp, "ichiji"),
+      trash: path.join(tmp, "gomi"),
+      pairingFile: path.join(tmp, "tsunagi.txt"),
+      botModeFile: path.join(tmp, "jotai.json"),
+      lockFile: path.join(tmp, "fuin.json"),
+      customThumbFile: path.join(tmp, "monsho.jpg")
+    },
+    env: {
+      ...process.env,
+      YUZUKEN_DRY_RUN: "1",
+      DISPLAY_MODE: "footer",
+      OWNER_NUMBERS: "6280000000001",
+      LOG_LEVEL: "error"
+    }
+  });
+  await runtime.init();
+  const sock = mockSock();
+
+  const sendExpr = async (expr) => {
+    const raw = proto.WebMessageInfo.decode(
+      proto.WebMessageInfo.encode({
+        key: {
+          remoteJid: "6280000000001@s.whatsapp.net",
+          fromMe: false,
+          id: `W-${Date.now()}-${Math.random()}`
+        },
+        pushName: "Johaken",
+        messageTimestamp: 1798183800,
+        message: {
+          extendedTextMessage: {
+            text: expr,
+            contextInfo: {
+              stanzaId: "3EB068D56EBEA557A4E1BC",
+              participant: "6280000000002@s.whatsapp.net",
+              quotedMessage: {
+                audioMessage: {
+                  url: "https://mmg.whatsapp.net/v/t62.7114-24/sample.enc",
+                  mimetype: "audio/mp4",
+                  seconds: 120,
+                  ptt: false,
+                  waveform: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])
+                }
+              }
+            }
+          }
+        }
+      }).finish()
+    );
+    await runtime.ingest(raw, sock);
+    return lastFooter(sock);
+  };
+
+  try {
+    const mOut = await sendExpr("! m");
+    assert.ok(mOut.startsWith("```\nFrame {"), `expected Frame header, got: ${mOut.slice(0, 60)}`);
+    assert.match(mOut, /key: \[MessageKey\]/);
+    assert.match(mOut, /message: \[Message\]/);
+    assert.match(mOut, /quoted: \[Quoted\]/);
+    assert.ok(mOut.length < 900, `expected compact ! m output (<900 chars), got ${mOut.length}`);
+    assert.doesNotMatch(mOut, /\b(sock|runtime|rawMessage|roomMeta):|\[Function/);
+
+    const msgOut = await sendExpr("! m.message");
+    assert.match(msgOut, /extendedTextMessage: \[ExtendedTextMessage\]/);
+
+    const extOut = await sendExpr("! m.message.extendedTextMessage");
+    assert.match(extOut, /contextInfo: \[ContextInfo\]/);
+
+    const qOut = await sendExpr("! m.quoted");
+    assert.ok(qOut.startsWith("```\nQuoted {"), `expected Quoted header, got: ${qOut.slice(0, 60)}`);
+    assert.match(qOut, /message: \[Message\]/);
+    assert.doesNotMatch(qOut, /\braw:/);
+
+    const qMsgOut = await sendExpr("! m.quoted.message");
+    assert.match(qMsgOut, /audioMessage: \[AudioMessage\]/);
+
+    const qAudioOut = await sendExpr("! m.quoted.message.audioMessage");
+    assert.match(qAudioOut, /waveform: \[(?:Buffer \[Uint8Array\]|Buffer|Uint8Array)\]/);
+
+    const qWaveOut = await sendExpr("! m.quoted.message.audioMessage.waveform");
+    assert.match(qWaveOut, /01 02 03 04|1, 2, 3, 4/);
+  } finally {
+    await Promise.all([runtime.stores.people.flush(), runtime.stores.threads.flush()]);
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
 });
