@@ -92,8 +92,8 @@ async function runAsyncEval(code, ctx) {
 
 const yuzuken = async (frame) => {
   if (frame.alias === "restart") {
-    await frame.runtime.stores.rebootMark.mark(frame.jid);
-    await frame.reply(`Restarting ${frame.runtime.config.botName}...`, { head: "System" });
+    await frame.runtime.stores.rebootMark.mark(frame.jid, frame.rawMessage);
+    await frame.plain("wait...");
     setTimeout(() => process.exit(0), 600).unref();
     return;
   }

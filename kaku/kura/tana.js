@@ -437,13 +437,23 @@ function buildAiMemoryStore(store) {
 function buildRebootMarkStore(store) {
   return {
     store,
-    async mark(jid) {
-      await store.set({ jid, at: Date.now() });
+    async mark(jid, rawMessage = null) {
+      const quoted = rawMessage?.key
+        ? {
+            key: { ...rawMessage.key },
+            ...(rawMessage.message ? { message: rawMessage.message } : {}),
+            ...(rawMessage.pushName ? { pushName: rawMessage.pushName } : {}),
+            ...(rawMessage.messageTimestamp != null
+              ? { messageTimestamp: rawMessage.messageTimestamp }
+              : {})
+          }
+        : null;
+      await store.set({ jid, quoted, at: Date.now() });
     },
     async take() {
       const curr = store.get();
       if (!curr?.jid) return null;
-      await store.set({ jid: null, at: null });
+      await store.set({ jid: null, quoted: null, at: null });
       return curr;
     }
   };
@@ -607,7 +617,7 @@ export async function createStores(dirs, config) {
     people: new DiskJson(path.join(dirs.db, "hito.json"), { items: {} }),
     threads: new DiskJson(path.join(dirs.db, "suji.json"), { items: {} }),
     aiMemory: new DiskJson(path.join(dirs.db, "chie.json"), {}),
-    rebootMark: new DiskJson(path.join(dirs.db, "saikido.json"), { jid: null, at: null }),
+    rebootMark: new DiskJson(path.join(dirs.db, "saikido.json"), { jid: null, quoted: null, at: null }),
     pendingJoins: new DiskJson(path.join(dirs.db, "machi.json"), { items: {} }),
     botMode: new DiskJson(dirs.botModeFile || path.join(dirs.data, "jotai.json"), {
       isPublic: true,

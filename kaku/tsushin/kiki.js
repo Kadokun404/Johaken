@@ -1,5 +1,3 @@
-import { sendSurface } from "#hyomen/todoke.js";
-
 export function bindEvents(runtime, client) {
   client.onEvents(async (events, sock) => {
     if (events["connection.update"]) {
@@ -8,9 +6,10 @@ export function bindEvents(runtime, client) {
         try {
           const mark = await runtime.stores.rebootMark.take();
           if (mark?.jid) {
-            await sendSurface(
-              { sock, jid: mark.jid, rawMessage: null, runtime },
-              { head: "Done", footer: `${runtime.config.botName} is back online.` }
+            await sock.sendMessage(
+              mark.jid,
+              { text: "im back, let's play together!" },
+              mark.quoted ? { quoted: mark.quoted } : {}
             );
           }
         } catch (err) {
