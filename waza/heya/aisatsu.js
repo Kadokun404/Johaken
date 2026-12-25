@@ -1,6 +1,6 @@
 import { tone } from "#hyomen/hibiki.js";
-import { fillGreetTemplate } from "#hashi/heya.js";
-import { jidUser, resolveGroupMentionJid } from "#tsushin/kaidoku.js";
+import { sendGreetCard } from "#hashi/heya.js";
+import { resolveGroupMentionJid } from "#tsushin/kaidoku.js";
 
 const yuzuken = async (frame) => {
   const p = frame.prefix || frame.runtime.config.defaultPrefix;
@@ -21,6 +21,12 @@ const yuzuken = async (frame) => {
     return frame.ok(`${isJoin ? "Join" : "Leave"} template saved.`);
   }
 
+  if (sub === "setintro" || sub === "intro") {
+    if (!rest) return frame.note("Provide intro text for the \"Introduce you\" copy button.");
+    await rooms.patchGreet(frame.jid, { intro: rest });
+    return frame.ok("Intro copy template saved.");
+  }
+
   if (sub === "reset") {
     await rooms.resetGreet(frame.jid);
     return frame.ok("Welcome and goodbye templates reset to defaults.");
@@ -29,36 +35,35 @@ const yuzuken = async (frame) => {
   if (sub === "test" || sub === "preview") {
     const cfg = rooms.get(frame.jid).greet;
     const isLeave = rest.toLowerCase() === "leave";
-    const mentionJid = resolveGroupMentionJid(
-      frame.key?.participant || frame.senderLid || frame.senderPn || frame.sender,
-      frame.roomMeta
-    );
-    const body = fillGreetTemplate(isLeave ? cfg.leave : cfg.join, {
-      user: jidUser(mentionJid) || "member",
-      room: frame.roomMeta?.subject || "Group",
-      count: frame.roomMeta?.participants?.length || 0,
-      bot: frame.runtime.config.botName
-    });
-    return frame.reply(body, {
-      head: isLeave ? "Goodbye" : "Welcome",
-      mentions: mentionJid ? [mentionJid] : [],
-      quoted: false
+    const rawMemberJid = frame.key?.participant || frame.senderLid || frame.senderPn || frame.sender;
+    const mentionJid = resolveGroupMentionJid(rawMemberJid, frame.roomMeta);
+    return sendGreetCard({
+      sock: frame.sock,
+      roomJid: frame.jid,
+      memberJid: mentionJid,
+      rawMemberJid,
+      meta: frame.roomMeta,
+      action: isLeave ? "remove" : "add",
+      cfg,
+      runtime: frame.runtime
     });
   }
 
   const cfg = rooms.get(frame.jid).greet;
+  const introPreview = String(cfg.intro || "").replace(/\r?\n+/g, " / ");
   const footer = [
     tone.pairs(
       [
         ["State", cfg.enabled ? "On" : "Off"],
         ["Join", cfg.join],
         ["Leave", cfg.leave],
+        ["Intro", introPreview],
         ["Tags", "@user (or @) · @group · @count · @bot"]
       ],
       7
     ),
     "",
-    `${p}welcome on|off · setjoin <text> · setleave <text> · test · reset`
+    `${p}welcome on|off · setjoin · setleave · setintro · test · reset`
   ].join("\n");
   return frame.reply(footer, { head: "Greet" });
 };
@@ -68,24 +73,26 @@ yuzuken.meta = {
   id: "room.greet",
   name: "Greet",
   cmd: ["welcome", "greet"],
-  desc: "Auto welcome & goodbye (on/off, setjoin/setleave with @user @group @count @bot)",
+  desc: 'Auto welcome & goodbye with profile card + "Introduce you" copy (@user @group @count @bot)',
   category: "group",
-  usage: "{p}welcome <on | off | status | setjoin <text> | setleave <text> | test | reset>",
+  usage: "{p}welcome <on | off | status | setjoin <text> | setleave <text> | setintro <text> | test | reset>",
   guide: [
-    ["{p}welcome", "Check current status, templates, and @ tags"],
+    ["{p}welcome", "Check current status, templates, intro copy, and @ tags"],
     ["{p}welcome on / off", "Enable or disable welcome and goodbye messages"],
     ["{p}welcome setjoin <text>", "Set custom welcome message (alias: {p}welcome join <text>)"],
     ["{p}welcome setleave <text>", "Set custom goodbye message (alias: {p}welcome leave <text>)"],
-    ["{p}welcome test [leave]", "Preview current welcome or goodbye message in this group"],
-    ["{p}welcome reset", "Reset welcome and goodbye templates to defaults"]
+    ["{p}welcome setintro <text>", 'Set text copied by the "Introduce you" button'],
+    ["{p}welcome test [leave]", "Preview current welcome or goodbye card in this group"],
+    ["{p}welcome reset", "Reset welcome, goodbye, and intro templates to defaults"]
   ],
   examples: [
     "{p}welcome on",
     "{p}welcome setjoin Welcome @user to @group",
     "{p}welcome setleave Bye @user",
+    "{p}welcome setintro Name: / Age: / From:",
     "{p}welcome test"
   ],
-  tip: "Tags: @user (or @) to mention member, @group (group name), @count (members), @bot (bot name)."
+  tip: 'Tags: @user (or @) to mention member, @group (group name), @count (members), @bot (bot name). Welcome cards include a member profile thumbnail and "Introduce you" copy button.'
 };
 yuzuken.policy = { groupOnly: true, adminOnly: true };
 

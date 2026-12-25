@@ -212,7 +212,8 @@ function buildRoomsStore(store) {
     greet: {
       enabled: false,
       join: "Welcome @user to @group · member #@count",
-      leave: "Goodbye @user from @group"
+      leave: "Goodbye @user from @group",
+      intro: "Name :\nAge  :\nFrom :\nHobby:"
     },
     nolink: {
       enabled: false,
@@ -260,6 +261,7 @@ function buildRoomsStore(store) {
       await updateRoom(jid, (room) => {
         room.greet.join = defaults.join;
         room.greet.leave = defaults.leave;
+        room.greet.intro = defaults.intro;
       });
       return this.get(jid).greet;
     },

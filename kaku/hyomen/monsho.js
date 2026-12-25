@@ -5,6 +5,7 @@ import { prepareWAMessageMedia } from "baileys";
 import { loadSharp } from "#hashi/harigami.js";
 
 const HEADER_CACHE_TTL_MS = 15 * 60 * 1000;
+const MAX_HEADER_CACHE = 16;
 const MAX_AD_THUMB_CACHE = 4;
 const DEFAULT_SQUARE_THUMB = path.resolve(import.meta.dirname, "kamon.jpg");
 const socketThumbCache = new WeakMap();
@@ -71,6 +72,10 @@ export async function prepareHeaderImage(sock, thumb) {
   );
   const imageMessage = media?.imageMessage || null;
   if (imageMessage) {
+    if (perSock.has(key)) perSock.delete(key);
+    while (perSock.size >= MAX_HEADER_CACHE) {
+      perSock.delete(perSock.keys().next().value);
+    }
     perSock.set(key, { imageMessage, at: Date.now() });
   }
   return imageMessage;
@@ -161,4 +166,121 @@ export async function hasCustomThumb(dirs) {
   } catch {
     return false;
   }
+}
+
+export async function composeWelcomeCard({
+  avatarBuffer = null,
+  backgroundBuffer = null,
+  fallbackBgBuffer = null,
+  isLeave = false
+} = {}) {
+  const sharp = await loadSharp();
+  const W = 960;
+  const H = 540;
+  const AVATAR_SIZE = 260;
+  const AVATAR_LEFT = 350;
+  const AVATAR_TOP = 140;
+  const RING_SIZE = 280;
+  const RING_LEFT = 340;
+  const RING_TOP = 130;
+
+  const gradientSvg = Buffer.from(
+    `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">` +
+      `<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">` +
+      (isLeave
+        ? `<stop offset="0%" stop-color="#27272a"/><stop offset="55%" stop-color="#18181b"/><stop offset="100%" stop-color="#09090b"/>`
+        : `<stop offset="0%" stop-color="#1e293b"/><stop offset="55%" stop-color="#0f172a"/><stop offset="100%" stop-color="#1e1b4b"/>`) +
+      `</linearGradient></defs>` +
+      `<rect width="${W}" height="${H}" fill="url(#bg)"/>` +
+      `</svg>`
+  );
+
+  let bgLayer = null;
+  for (const candidate of [backgroundBuffer, fallbackBgBuffer]) {
+    if (!Buffer.isBuffer(candidate) || !candidate.length) continue;
+    try {
+      bgLayer = await sharp(candidate)
+        .resize(W, H, { fit: "cover", position: "center" })
+        .blur(14)
+        .modulate({
+          brightness: isLeave ? 0.45 : 0.62,
+          saturation: isLeave ? 0.55 : 1.05
+        })
+        .toBuffer();
+      break;
+    } catch {
+      bgLayer = null;
+    }
+  }
+  if (!bgLayer) {
+    bgLayer = await sharp(gradientSvg).png().toBuffer();
+  }
+
+  const scrimSvg = Buffer.from(
+    `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">` +
+      `<defs>` +
+      `<radialGradient id="vignette" cx="50%" cy="50%" r="68%">` +
+      `<stop offset="0%" stop-color="#000000" stop-opacity="0.06"/>` +
+      `<stop offset="100%" stop-color="#000000" stop-opacity="${isLeave ? "0.68" : "0.52"}"/>` +
+      `</radialGradient>` +
+      `<radialGradient id="shadow" cx="50%" cy="50%" r="50%">` +
+      `<stop offset="68%" stop-color="#000000" stop-opacity="0.52"/>` +
+      `<stop offset="100%" stop-color="#000000" stop-opacity="0"/>` +
+      `</radialGradient>` +
+      `</defs>` +
+      `<rect width="${W}" height="${H}" fill="url(#vignette)"/>` +
+      `<circle cx="${W / 2}" cy="${H / 2 + 8}" r="168" fill="url(#shadow)"/>` +
+      `<circle cx="${W / 2}" cy="${H / 2}" r="146" fill="#ffffff" fill-opacity="${isLeave ? "0.08" : "0.14"}"/>` +
+      `</svg>`
+  );
+
+  const circleMaskSvg = Buffer.from(
+    `<svg width="${AVATAR_SIZE}" height="${AVATAR_SIZE}" xmlns="http://www.w3.org/2000/svg">` +
+      `<circle cx="${AVATAR_SIZE / 2}" cy="${AVATAR_SIZE / 2}" r="${AVATAR_SIZE / 2}" fill="#ffffff"/>` +
+      `</svg>`
+  );
+
+  const silhouetteSvg = Buffer.from(
+    `<svg width="${AVATAR_SIZE}" height="${AVATAR_SIZE}" viewBox="0 0 260 260" xmlns="http://www.w3.org/2000/svg">` +
+      `<defs><clipPath id="c"><circle cx="130" cy="130" r="130"/></clipPath></defs>` +
+      `<g clip-path="url(#c)">` +
+      `<rect width="260" height="260" fill="${isLeave ? "#3f3f46" : "#334155"}"/>` +
+      `<circle cx="130" cy="100" r="46" fill="#f8fafc" fill-opacity="0.9"/>` +
+      `<ellipse cx="130" cy="226" rx="82" ry="68" fill="#f8fafc" fill-opacity="0.9"/>` +
+      `</g>` +
+      `</svg>`
+  );
+
+  let avatarLayer = null;
+  if (Buffer.isBuffer(avatarBuffer) && avatarBuffer.length) {
+    try {
+      avatarLayer = await sharp(avatarBuffer)
+        .resize(AVATAR_SIZE, AVATAR_SIZE, { fit: "cover", position: "attention" })
+        .ensureAlpha()
+        .composite([{ input: circleMaskSvg, blend: "dest-in" }])
+        .png()
+        .toBuffer();
+    } catch {
+      avatarLayer = null;
+    }
+  }
+  if (!avatarLayer) {
+    avatarLayer = await sharp(silhouetteSvg).png().toBuffer();
+  }
+
+  const ringSvg = Buffer.from(
+    `<svg width="${RING_SIZE}" height="${RING_SIZE}" xmlns="http://www.w3.org/2000/svg">` +
+      `<circle cx="${RING_SIZE / 2}" cy="${RING_SIZE / 2}" r="${AVATAR_SIZE / 2 + 3}" ` +
+      `fill="none" stroke="#ffffff" stroke-width="6" stroke-opacity="${isLeave ? "0.72" : "0.95"}"/>` +
+      `</svg>`
+  );
+
+  return sharp(bgLayer)
+    .composite([
+      { input: scrimSvg, left: 0, top: 0 },
+      { input: avatarLayer, left: AVATAR_LEFT, top: AVATAR_TOP },
+      { input: ringSvg, left: RING_LEFT, top: RING_TOP }
+    ])
+    .jpeg({ quality: 82, mozjpeg: true, progressive: false })
+    .toBuffer();
 }

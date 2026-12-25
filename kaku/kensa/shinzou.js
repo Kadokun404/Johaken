@@ -14,6 +14,7 @@ import { renderManual } from "#hyomen/annai.js";
 import { SheetBuilder } from "#hyomen/fuda.js";
 import { tone } from "#hyomen/hibiki.js";
 import { fillGreetTemplate } from "#hashi/heya.js";
+import { composeWelcomeCard } from "#hyomen/monsho.js";
 
 const rootDir = path.resolve(import.meta.dirname, "..", "..");
 
@@ -850,7 +851,7 @@ test("clean category ordering, legacy aliases, and reply manager (custom -a/-d, 
   }
 });
 
-test("welcome supports @user, bare @, @group/@count/@bot, legacy curly vars, test/reset, and clear menu desc", async () => {
+test("welcome supports @user/@/@group tags, profile-card thumbnail, Introduce you copy button, setintro, reset, and clear menu desc", async () => {
   // 1. Direct fillGreetTemplate unit checks
   assert.equal(
     fillGreetTemplate("Hi @user, welcome to @group (#@count) by @bot!", {
@@ -880,8 +881,30 @@ test("welcome supports @user, bare @, @group/@count/@bot, legacy curly vars, tes
     "Legacy @628123 / 628123 in Old Room (#9) - Yuzuken"
   );
 
-  // 2. Runtime .welcome flow in a group
+  // 2. composeWelcomeCard checks (with real buffers and null fallbacks)
   const base = createDirs(rootDir);
+  const avatarBuf = await fs.readFile(base.squareThumbFile);
+  const bgBuf = await fs.readFile(base.defaultThumbFile);
+
+  const realCard = await composeWelcomeCard({ avatarBuffer: avatarBuf, backgroundBuffer: bgBuf, isLeave: false });
+  const realMeta = await sharp(realCard).metadata();
+  assert.equal(realMeta.format, "jpeg");
+  assert.equal(realMeta.width, 960);
+  assert.equal(realMeta.height, 540);
+
+  const fallbackWelcome = await composeWelcomeCard({ avatarBuffer: null, backgroundBuffer: null, isLeave: false });
+  const fwMeta = await sharp(fallbackWelcome).metadata();
+  assert.equal(fwMeta.format, "jpeg");
+  assert.equal(fwMeta.width, 960);
+  assert.equal(fwMeta.height, 540);
+
+  const fallbackLeave = await composeWelcomeCard({ avatarBuffer: Buffer.from("corrupt"), backgroundBuffer: Buffer.from("corrupt"), isLeave: true });
+  const flMeta = await sharp(fallbackLeave).metadata();
+  assert.equal(flMeta.format, "jpeg");
+  assert.equal(flMeta.width, 960);
+  assert.equal(flMeta.height, 540);
+
+  // 3. Runtime .welcome flow in a group
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yuzuken-greet-"));
   const runtime = new YuzukenRuntime({
     rootDir,
@@ -922,6 +945,7 @@ test("welcome supports @user, bare @, @group/@count/@bot, legacy curly vars, tes
     await send(".welcome");
     const statusText = lastFooter(sock);
     assert.match(statusText, /@user/);
+    assert.match(statusText, /Intro/);
     assert.doesNotMatch(statusText, /\{user\}/);
 
     await send(".welcome on");
@@ -930,22 +954,60 @@ test("welcome supports @user, bare @, @group/@count/@bot, legacy curly vars, tes
     await send(".welcome setjoin Halo @user di @group (#@count)");
     await send(".welcome test");
     const joinPreview = sock.sent[sock.sent.length - 1];
-    assert.match(lastFooter(sock), /Halo @6280000000001 di yuzuken room \(#4\)/);
-    assert.ok((joinPreview.content?.mentions || []).includes(admin));
+    assert.equal(joinPreview.kind, "relay");
+    assert.ok(joinPreview.message?.interactiveMessage?.header?.imageMessage);
+    assert.match(joinPreview.message?.interactiveMessage?.footer?.text || "", /Halo @6280000000001 di yuzuken room \(#4\)/);
+    assert.ok((joinPreview.message?.interactiveMessage?.contextInfo?.mentionedJid || []).includes(admin));
+    const joinCopyBtn = joinPreview.message?.interactiveMessage?.nativeFlowMessage?.buttons?.find(
+      (b) => b.name === "cta_copy"
+    );
+    assert.ok(joinCopyBtn, "expected cta_copy button on welcome card");
+    const joinParams = JSON.parse(joinCopyBtn.buttonParamsJson);
+    assert.equal(joinParams.display_text, "Introduce you");
+    assert.equal(joinParams.copy_code, "Name :\nAge  :\nFrom :\nHobby:");
+
+    await send(".welcome setintro Name: / Room: @group");
+    await send(".welcome test");
+    const customIntroPreview = sock.sent[sock.sent.length - 1];
+    const customCopyParams = JSON.parse(
+      customIntroPreview.message.interactiveMessage.nativeFlowMessage.buttons.find((b) => b.name === "cta_copy")
+        .buttonParamsJson
+    );
+    assert.equal(customCopyParams.display_text, "Introduce you");
+    assert.equal(customCopyParams.copy_code, "Name: / Room: yuzuken room");
 
     await send(".welcome setleave Bye @");
     await send(".welcome test leave");
     const leavePreview = sock.sent[sock.sent.length - 1];
-    assert.match(lastFooter(sock), /Bye @6280000000001/);
-    assert.ok((leavePreview.content?.mentions || []).includes(admin));
+    assert.equal(leavePreview.kind, "relay");
+    assert.ok(leavePreview.message?.interactiveMessage?.header?.imageMessage);
+    assert.match(leavePreview.message?.interactiveMessage?.footer?.text || "", /Bye @6280000000001/);
+    assert.ok((leavePreview.message?.interactiveMessage?.contextInfo?.mentionedJid || []).includes(admin));
+    const leaveBtns = leavePreview.message?.interactiveMessage?.nativeFlowMessage?.buttons || [];
+    assert.equal(leaveBtns.length, 0);
 
     await send(".welcome reset");
     assert.equal(runtime.stores.rooms.get(room).greet.join, "Welcome @user to @group · member #@count");
     assert.equal(runtime.stores.rooms.get(room).greet.leave, "Goodbye @user from @group");
+    assert.equal(runtime.stores.rooms.get(room).greet.intro, "Name :\nAge  :\nFrom :\nHobby:");
+
+    // 4. Live participant join event sends welcome card + Introduce you button + mention
+    await runtime.adapters.roomOps.onParticipantChange({ id: room, participants: [admin], action: "add" }, sock);
+    const liveJoin = sock.sent[sock.sent.length - 1];
+    assert.equal(liveJoin.kind, "relay");
+    assert.ok(liveJoin.message?.interactiveMessage?.header?.imageMessage);
+    assert.ok((liveJoin.message?.interactiveMessage?.contextInfo?.mentionedJid || []).includes(admin));
+    const liveCopyBtn = liveJoin.message?.interactiveMessage?.nativeFlowMessage?.buttons?.find(
+      (b) => b.name === "cta_copy"
+    );
+    assert.equal(JSON.parse(liveCopyBtn.buttonParamsJson).display_text, "Introduce you");
 
     await send(".menu all");
     const menuAll = lastFooter(sock);
-    assert.match(menuAll, /\.welcome\s+Auto welcome & goodbye \(on\/off, setjoin\/setleave with @user @group @count @bot\)/);
+    assert.match(
+      menuAll,
+      /\.welcome\s+Auto welcome & goodbye with profile card \+ "Introduce you" copy \(@user @group @count @bot\)/
+    );
     assert.doesNotMatch(menuAll, /\{user\}/);
   } finally {
     await Promise.all([runtime.stores.people.flush(), runtime.stores.threads.flush()]);

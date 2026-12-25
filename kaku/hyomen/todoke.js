@@ -78,7 +78,7 @@ export async function sendSurface(frame, opts = {}) {
   if (
     opts.plain ||
     style.mode === "plain" ||
-    (hasMentions && !buttons.length) ||
+    (hasMentions && !buttons.length && !thumb) ||
     typeof sock.relayMessage !== "function"
   ) {
     const payload = hasMentions ? { text: plainText, mentions } : { text: plainText };

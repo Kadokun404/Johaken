@@ -58,6 +58,8 @@ export class YuzukenRuntime {
     const roomOps = new RoomOps({
       rooms: this.stores.rooms,
       config: this.config,
+      dirs: this.dirs,
+      stores: this.stores,
       log: this.log.child("room")
     });
 
