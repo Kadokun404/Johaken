@@ -605,7 +605,7 @@ test("serialized Frame (m) and Quoted wrap nested protobuf objects cleanly for !
   }
 });
 
-test("default ad display mode relays footer-first interactiveMessage with externalAdReply and orderMessage", async () => {
+test("default ad display mode relays footer-first interactiveMessage with verified quoted orderMessage", async () => {
   assert.equal(readConfig({}).displayMode, "ad");
 
   const base = createDirs(rootDir);
@@ -655,7 +655,7 @@ test("default ad display mode relays footer-first interactiveMessage with extern
     );
 
   try {
-    // 1. .ping relays footer-first interactiveMessage with externalAdReply + quoted orderMessage
+    // 1. .ping relays footer-first interactiveMessage with quoted orderMessage (no externalAdReply)
     await send(".ping");
     const pingItem = sock.sent[sock.sent.length - 1];
     assert.equal(pingItem.kind, "relay");
@@ -666,15 +666,7 @@ test("default ad display mode relays footer-first interactiveMessage with extern
     assert.equal(pingItem.opts?.additionalNodes?.[0]?.tag, "biz");
 
     const ctx = im?.contextInfo;
-    const extAd = ctx?.externalAdReply;
-    assert.ok(extAd, "expected externalAdReply on .ping");
-    assert.equal(extAd.title, "Yuzuken · Status");
-    assert.equal(extAd.mediaType, 1);
-    assert.equal(extAd.renderLargerThumbnail, false);
-    assert.equal(extAd.showAdAttribution, false);
-    assert.ok(Buffer.isBuffer(extAd.thumbnail));
-    assert.ok(extAd.thumbnail.length > 5_000 && extAd.thumbnail.length < 30_000);
-
+    assert.equal(ctx?.externalAdReply, undefined);
     assert.equal(ctx?.participant, "0@s.whatsapp.net");
     assert.equal(ctx?.remoteJid, "status@broadcast");
     assert.equal(ctx?.quotedMessage?.orderMessage?.orderTitle, "Yuzuken");
@@ -682,7 +674,7 @@ test("default ad display mode relays footer-first interactiveMessage with extern
     assert.ok(Buffer.isBuffer(ctx?.quotedMessage?.orderMessage?.thumbnail));
     assert.ok(ctx.quotedMessage.orderMessage.thumbnail.length > 5_000 && ctx.quotedMessage.orderMessage.thumbnail.length < 30_000);
 
-    // 2. .menu keeps interactiveMessage dropdown + 16:9 banner + orderMessage quote + externalAdReply
+    // 2. .menu keeps interactiveMessage dropdown + 16:9 banner + orderMessage quote (no externalAdReply)
     await send(".menu");
     const menuItem = sock.sent[sock.sent.length - 1];
     assert.equal(menuItem.kind, "relay");
@@ -692,21 +684,21 @@ test("default ad display mode relays footer-first interactiveMessage with extern
     );
     assert.equal(menuItem.message?.interactiveMessage?.contextInfo?.remoteJid, "status@broadcast");
     assert.ok(menuItem.message?.interactiveMessage?.contextInfo?.quotedMessage?.orderMessage);
-    assert.ok(menuItem.message?.interactiveMessage?.contextInfo?.externalAdReply);
+    assert.equal(menuItem.message?.interactiveMessage?.contextInfo?.externalAdReply, undefined);
 
-    // 3. style thumb off omits thumbnails; thumb on restores them
+    // 3. style thumb off omits thumbnail; thumb on restores it
     await send(".style thumb off");
     await send(".ping");
     const noThumbItem = sock.sent[sock.sent.length - 1];
     assert.equal(noThumbItem.kind, "relay");
-    assert.equal(noThumbItem.message?.interactiveMessage?.contextInfo?.externalAdReply?.thumbnail, undefined);
+    assert.equal(noThumbItem.message?.interactiveMessage?.contextInfo?.externalAdReply, undefined);
     assert.equal(noThumbItem.message?.interactiveMessage?.contextInfo?.quotedMessage?.orderMessage?.thumbnail, undefined);
 
     await send(".style thumb on");
     await send(".ping");
     const thumbRestored = sock.sent[sock.sent.length - 1];
     assert.equal(thumbRestored.kind, "relay");
-    assert.ok(Buffer.isBuffer(thumbRestored.message?.interactiveMessage?.contextInfo?.externalAdReply?.thumbnail));
+    assert.equal(thumbRestored.message?.interactiveMessage?.contextInfo?.externalAdReply, undefined);
     assert.ok(Buffer.isBuffer(thumbRestored.message?.interactiveMessage?.contextInfo?.quotedMessage?.orderMessage?.thumbnail));
 
     // 4. switching to footer and back to ad works cleanly
@@ -721,7 +713,7 @@ test("default ad display mode relays footer-first interactiveMessage with extern
     await send(".ping");
     const adRestored = sock.sent[sock.sent.length - 1];
     assert.equal(adRestored.kind, "relay");
-    assert.ok(adRestored.message?.interactiveMessage?.contextInfo?.externalAdReply);
+    assert.equal(adRestored.message?.interactiveMessage?.contextInfo?.externalAdReply, undefined);
     assert.ok(adRestored.message?.interactiveMessage?.contextInfo?.quotedMessage?.orderMessage);
   } finally {
     await Promise.all([runtime.stores.people.flush(), runtime.stores.threads.flush()]);
@@ -831,8 +823,7 @@ test("clean category ordering, legacy aliases, and reply manager (custom -a/-d, 
     const customPing = sock.sent[sock.sent.length - 1];
     assert.equal(customPing.kind, "relay");
     assert.match(customPing.message?.interactiveMessage?.footer?.text || "", /Latency/);
-    assert.ok(customPing.message?.interactiveMessage?.contextInfo?.externalAdReply);
-    assert.ok(Buffer.isBuffer(customPing.message.interactiveMessage.contextInfo.externalAdReply.thumbnail));
+    assert.equal(customPing.message?.interactiveMessage?.contextInfo?.externalAdReply, undefined);
     assert.ok(customPing.message?.interactiveMessage?.contextInfo?.quotedMessage?.orderMessage);
     assert.ok(Buffer.isBuffer(customPing.message.interactiveMessage.contextInfo.quotedMessage.orderMessage.thumbnail));
 

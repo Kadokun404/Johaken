@@ -8,7 +8,7 @@ const yuzuken = async (frame) => {
 
   const activateCustom = async () => {
     await store.patch({ mode: "ad", thumbnail: true });
-    return frame.ok("Custom reply active (footer + externalAdReply + orderMessage + thumbnail).");
+    return frame.ok("Custom reply active (footer + orderMessage + thumbnail).");
   };
 
   const disableCustom = async () => {
@@ -65,12 +65,12 @@ yuzuken.meta = {
   id: "root.reply",
   name: "Reply",
   cmd: ["reply", "rep"],
-  desc: "Manage custom reply (footer + externalAdReply + orderMessage) or plain default reply",
+  desc: "Manage custom reply (footer + orderMessage) or plain default reply",
   category: "owner",
   usage: "{p}reply [status | custom -a | custom -d | default]",
   guide: [
     ["{p}reply", "Show current reply mode status"],
-    ["{p}reply custom -a", "Activate custom reply (footer + externalAdReply + orderMessage + thumbnail)"],
+    ["{p}reply custom -a", "Activate custom reply (footer + orderMessage + thumbnail)"],
     ["{p}reply custom -d", "Disable custom reply (Footer mode, standard quote)"],
     ["{p}reply default", "Use plain default reply (no orderMessage, no thumbnail)"]
   ],
