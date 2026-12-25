@@ -42,7 +42,7 @@ switch at runtime with `.style mode <ad|footer|card|plain>` or `.reply custom -a
 - `card` — `extendedTextMessage` link preview card with plain fallback.
 - `plain` — clean plain text message.
 
-## commands (30)
+## commands (31)
 
 | category | id | aliases | note |
 | :--- | :--- | :--- | :--- |
@@ -74,6 +74,7 @@ switch at runtime with `.style mode <ad|footer|card|plain>` or `.reply custom -a
 | `owner` | `root.cmdctl` | `plugin`, `plugins`, `pl`, `cmd`, `cmds`, `mod` | `yuzuken.meta` plugin manager (`-a` auto-adapts foreign plugins, `-c`/`--adapt`, `--raw`, `-d`, `-g`/`-t`, `-r`, `-p`, `info`, `list`, `reload`, `restore`) |
 | `owner` | `root.file` | `file`, `files`, `fs`, `fm` | root file manager (`ls`, `cat`, `get`, `add`/`-a`, `replace`/`-r`, `mv`/`rename`, `cp`, `mkdir`, `del`/`-d` → `archive/`, `archive`, `restore`, `empty`) |
 | `owner` | `root.style` | `style`, `theme` | surface mode, menu thumbnail (`style thumb`), & preview metadata |
+| `owner` | `root.git` | `git` | git manager (`status`, `pull` with auto PM2 restart reply, `pull -n/-f`, `fetch`, `log`, `diff`, `branch`, `push`) |
 | `owner` | `root.sys` | `$`, `!`, `!!`, `eval` | owner shell exec and sync/async eval (hidden from menu) |
 | `owner` | `root.restart` | `restart`, `reboot` | restart bot (`wait...` → `im back, let's play together!`) (hidden from menu) |
 

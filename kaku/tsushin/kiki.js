@@ -6,9 +6,11 @@ export function bindEvents(runtime, client) {
         try {
           const mark = await runtime.stores.rebootMark.take();
           if (mark?.jid) {
+            const rawText = mark.text || "im back, let's play together!";
+            const text = rawText.replaceAll("{commands}", String(runtime.loader?.list?.().length || 0));
             await sock.sendMessage(
               mark.jid,
-              { text: "im back, let's play together!" },
+              { text },
               mark.quoted ? { quoted: mark.quoted } : {}
             );
           }
