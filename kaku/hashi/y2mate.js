@@ -19,7 +19,7 @@ export function formatDuration(seconds) {
   return h > 0 ? `${h}:${pad(m)}:${pad(rem)}` : `${pad(m)}:${pad(rem)}`;
 }
 
-export async function downloadStream(url, { maxBytes = 48 * 1024 * 1024, timeoutMs = 45_000 } = {}) {
+export async function downloadStream(url, { maxBytes = 1024 * 1024 * 1024, timeoutMs = 180_000 } = {}) {
   const res = await fetch(url, {
     headers: DEFAULT_HEADERS,
     signal: AbortSignal.timeout(timeoutMs)

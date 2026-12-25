@@ -21,7 +21,7 @@ export function formatDuration(seconds) {
   return h > 0 ? `${h}:${pad(m)}:${pad(rem)}` : `${pad(m)}:${pad(rem)}`;
 }
 
-export async function downloadPreview(previewUrl, { maxBytes = 10 * 1024 * 1024, timeoutMs = 20_000 } = {}) {
+export async function downloadPreview(previewUrl, { maxBytes = 1024 * 1024 * 1024, timeoutMs = 120_000 } = {}) {
   const res = await fetch(previewUrl, {
     headers: DEFAULT_HEADERS,
     signal: AbortSignal.timeout(timeoutMs)

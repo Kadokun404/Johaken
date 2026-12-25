@@ -1,7 +1,7 @@
 import { tone } from "#hyomen/hibiki.js";
 import { upscaleImage, detectImageMeta } from "#hashi/iloveimg.js";
 
-const MAX_INPUT_BYTES = 15 * 1024 * 1024;
+const MAX_INPUT_BYTES = 1024 * 1024 * 1024;
 const MEDIA_KINDS = ["imageMessage", "documentMessage"];
 
 function parseScale(args) {

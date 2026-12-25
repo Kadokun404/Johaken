@@ -108,7 +108,7 @@ export function pickStreams(data, preferredQuality = "1080p") {
   };
 }
 
-export async function downloadMp4(url, { maxBytes = 48 * 1024 * 1024, timeoutMs = 30_000 } = {}) {
+export async function downloadMp4(url, { maxBytes = 1024 * 1024 * 1024, timeoutMs = 180_000 } = {}) {
   const res = await fetch(url, {
     headers: DEFAULT_HEADERS,
     signal: AbortSignal.timeout(timeoutMs)
@@ -129,7 +129,7 @@ export async function downloadMp4(url, { maxBytes = 48 * 1024 * 1024, timeoutMs 
   return buffer;
 }
 
-export async function remuxHlsToMp4(url, { maxSizeMb = 48, timeoutMs = 45_000 } = {}) {
+export async function remuxHlsToMp4(url, { maxSizeMb = 1024, timeoutMs = 180_000 } = {}) {
   const tmp = path.join(os.tmpdir(), `yzk-xh-${randomUUID()}.mp4`);
   try {
     await new Promise((resolve, reject) => {
