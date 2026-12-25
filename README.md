@@ -11,7 +11,8 @@ yuzuken/
 ├── hajime.js            entrypoint & graceful shutdown
 ├── banjin.json          pm2 ecosystem config
 ├── kaku/                engine internals (settei, shinzou, kura, hyomen, tsushin, seki, hashi, dogu, kensa)
-├── waza/                21 *.js plugins (kihon, chie, baitai, heya, ne)
+├── scrape/              pure-fetch standalone scrapers
+├── waza/                26 *.js plugins (kihon, chie, baitai, heya, ne)
 ├── kiroku/              runtime state (ninsho, tana, ichiji, gomi, hokan, jotai.json, fuin.json)
 └── archive/             soft-deleted files created by `file del` (recoverable via `file restore`)
 ```
@@ -40,7 +41,7 @@ switch at runtime with `.style mode <footer|card|plain>` (owner only):
 - `card` — `extendedTextMessage` link preview card with plain fallback.
 - `plain` — clean plain text message.
 
-## commands (21)
+## commands (26)
 
 | category | id | aliases | note |
 | :--- | :--- | :--- | :--- |
@@ -57,6 +58,8 @@ switch at runtime with `.style mode <footer|card|plain>` (owner only):
 | `media` | `media.cat` | `cat`, `readfile`, `viewdoc` | preview code/text with Copy button or resend docs/media natively |
 | `media` | `media.pin` | `pin` | 20 HD Pinterest photos as one album with bookmark dedupe |
 | `media` | `media.tourl` | `tourl`, `upload` | upload media/files to direct URL with Copy URL button |
+| `media` | `media.deezer` | `deezer`, `dz` | deezer track/album/playlist/artist lookup & 30s MP3 preview |
+| `media` | `media.y2mate` | `y2mate`, `ym`, `ytdl` | youtube MP4 (up to 1080p) & MP3 via y2mate.sbs |
 | `room` | `room.join` | `join` | join via invite link + approval tracker |
 | `room` | `room.greet` | `welcome`, `greet` | join/leave templates |
 | `room` | `room.nolink` | `antilink`, `nolink` | delete default, optional 3-strike auto-kick / kick / warn |
