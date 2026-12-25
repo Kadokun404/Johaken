@@ -4,12 +4,16 @@ import { sendSurface } from "#hyomen/todoke.js";
 const WA_LINK_RE = /(?:https?:\/\/)?(?:www\.)?chat\.whatsapp\.com\/[A-Za-z0-9]{10,}/i;
 const ANY_URL_RE = /https?:\/\/\S+/i;
 
-function fill(tpl, vars) {
+export function fillGreetTemplate(tpl, vars) {
+  const userTag = `@${vars.user}`;
   return String(tpl || "")
-    .replaceAll("{user}", vars.user)
-    .replaceAll("{room}", vars.room)
-    .replaceAll("{count}", String(vars.count))
-    .replaceAll("{bot}", vars.bot);
+    .replace(/@\{user\}/gi, () => userTag)
+    .replace(/@user\b/gi, () => userTag)
+    .replace(/(^|[\s(\["'])@(?=$|[\s.,!?;:)\]"'])/g, (_, pre) => `${pre}${userTag}`)
+    .replace(/\{user\}/gi, () => String(vars.user))
+    .replace(/@(?:group|room)\b|\{(?:group|room)\}/gi, () => String(vars.room))
+    .replace(/@count\b|\{count\}/gi, () => String(vars.count))
+    .replace(/@bot\b|\{bot\}/gi, () => String(vars.bot));
 }
 
 export class RoomOps {
@@ -121,7 +125,7 @@ export class RoomOps {
       const rawJid = typeof p === "string" ? p : p?.id;
       if (!rawJid) continue;
       const mentionJid = resolveGroupMentionJid(rawJid, meta);
-      const body = fill(template, {
+      const body = fillGreetTemplate(template, {
         user: jidUser(mentionJid) || "member",
         room: meta?.subject || "Group",
         count: meta?.participants?.length || 0,

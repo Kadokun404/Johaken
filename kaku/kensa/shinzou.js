@@ -13,6 +13,7 @@ import { toPng, toSticker } from "#hashi/harigami.js";
 import { renderManual } from "#hyomen/annai.js";
 import { SheetBuilder } from "#hyomen/fuda.js";
 import { tone } from "#hyomen/hibiki.js";
+import { fillGreetTemplate } from "#hashi/heya.js";
 
 const rootDir = path.resolve(import.meta.dirname, "..", "..");
 
@@ -843,6 +844,109 @@ test("clean category ordering, legacy aliases, and reply manager (custom -a/-d, 
     });
     assert.match(lastFooter(sock), /Owner access only/);
     assert.equal(runtime.stores.style.get().mode, "footer");
+  } finally {
+    await Promise.all([runtime.stores.people.flush(), runtime.stores.threads.flush()]);
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("welcome supports @user, bare @, @group/@count/@bot, legacy curly vars, test/reset, and clear menu desc", async () => {
+  // 1. Direct fillGreetTemplate unit checks
+  assert.equal(
+    fillGreetTemplate("Hi @user, welcome to @group (#@count) by @bot!", {
+      user: "628123",
+      room: "Cash $& Club",
+      count: 42,
+      bot: "Yuzuken"
+    }),
+    "Hi @628123, welcome to Cash $& Club (#42) by Yuzuken!"
+  );
+  assert.equal(
+    fillGreetTemplate("Yo @, join @room! Contact admin@example.com", {
+      user: "628123",
+      room: "Dev Room",
+      count: 5,
+      bot: "Yuzuken"
+    }),
+    "Yo @628123, join Dev Room! Contact admin@example.com"
+  );
+  assert.equal(
+    fillGreetTemplate("Legacy @{user} / {user} in {room} (#{count}) - {bot}", {
+      user: "628123",
+      room: "Old Room",
+      count: 9,
+      bot: "Yuzuken"
+    }),
+    "Legacy @628123 / 628123 in Old Room (#9) - Yuzuken"
+  );
+
+  // 2. Runtime .welcome flow in a group
+  const base = createDirs(rootDir);
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yuzuken-greet-"));
+  const runtime = new YuzukenRuntime({
+    rootDir,
+    dirsOverride: {
+      ...base,
+      data: tmp,
+      auth: path.join(tmp, "ninsho"),
+      db: path.join(tmp, "tana"),
+      cache: path.join(tmp, "ichiji"),
+      trash: path.join(tmp, "gomi"),
+      pairingFile: path.join(tmp, "tsunagi.txt"),
+      botModeFile: path.join(tmp, "jotai.json"),
+      lockFile: path.join(tmp, "fuin.json"),
+      customThumbFile: path.join(tmp, "monsho.jpg")
+    },
+    env: {
+      ...process.env,
+      YUZUKEN_DRY_RUN: "1",
+      OWNER_NUMBERS: "6280000000001",
+      LOG_LEVEL: "error"
+    }
+  });
+  await runtime.init();
+  const sock = mockSock();
+  const room = "120363000000000099@g.us";
+  const admin = "6280000000001@s.whatsapp.net";
+  const send = (text) =>
+    runtime.ingest(
+      {
+        key: { id: `GR-${Date.now()}-${Math.random()}`, remoteJid: room, participant: admin, fromMe: false },
+        pushName: "Johaken",
+        message: { conversation: text }
+      },
+      sock
+    );
+
+  try {
+    await send(".welcome");
+    const statusText = lastFooter(sock);
+    assert.match(statusText, /@user/);
+    assert.doesNotMatch(statusText, /\{user\}/);
+
+    await send(".welcome on");
+    assert.equal(runtime.stores.rooms.get(room).greet.enabled, true);
+
+    await send(".welcome setjoin Halo @user di @group (#@count)");
+    await send(".welcome test");
+    const joinPreview = sock.sent[sock.sent.length - 1];
+    assert.match(lastFooter(sock), /Halo @6280000000001 di yuzuken room \(#4\)/);
+    assert.ok((joinPreview.content?.mentions || []).includes(admin));
+
+    await send(".welcome setleave Bye @");
+    await send(".welcome test leave");
+    const leavePreview = sock.sent[sock.sent.length - 1];
+    assert.match(lastFooter(sock), /Bye @6280000000001/);
+    assert.ok((leavePreview.content?.mentions || []).includes(admin));
+
+    await send(".welcome reset");
+    assert.equal(runtime.stores.rooms.get(room).greet.join, "Welcome @user to @group · member #@count");
+    assert.equal(runtime.stores.rooms.get(room).greet.leave, "Goodbye @user from @group");
+
+    await send(".menu all");
+    const menuAll = lastFooter(sock);
+    assert.match(menuAll, /\.welcome\s+Auto welcome & goodbye \(on\/off, setjoin\/setleave with @user @group @count @bot\)/);
+    assert.doesNotMatch(menuAll, /\{user\}/);
   } finally {
     await Promise.all([runtime.stores.people.flush(), runtime.stores.threads.flush()]);
     await fs.rm(tmp, { recursive: true, force: true });

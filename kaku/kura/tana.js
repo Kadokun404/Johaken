@@ -211,8 +211,8 @@ function buildRoomsStore(store) {
   const seed = () => ({
     greet: {
       enabled: false,
-      join: "Welcome @{user} to {room} · member #{count}",
-      leave: "Goodbye @{user} from {room}"
+      join: "Welcome @user to @group · member #@count",
+      leave: "Goodbye @user from @group"
     },
     nolink: {
       enabled: false,
@@ -252,6 +252,14 @@ function buildRoomsStore(store) {
     async patchGreet(jid, patch) {
       await updateRoom(jid, (room) => {
         Object.assign(room.greet, patch);
+      });
+      return this.get(jid).greet;
+    },
+    async resetGreet(jid) {
+      const defaults = seed().greet;
+      await updateRoom(jid, (room) => {
+        room.greet.join = defaults.join;
+        room.greet.leave = defaults.leave;
       });
       return this.get(jid).greet;
     },
