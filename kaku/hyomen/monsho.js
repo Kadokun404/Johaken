@@ -5,7 +5,10 @@ import { prepareWAMessageMedia } from "baileys";
 import { loadSharp } from "#hashi/harigami.js";
 
 const HEADER_CACHE_TTL_MS = 15 * 60 * 1000;
+const MAX_AD_THUMB_CACHE = 4;
+const DEFAULT_SQUARE_THUMB = path.resolve(import.meta.dirname, "kamon.jpg");
 const socketThumbCache = new WeakMap();
+const adThumbCache = new Map();
 
 async function readIfNonEmpty(filePath) {
   if (!filePath) return null;
@@ -34,6 +37,17 @@ export async function resolveMenuThumb(dirs) {
     return { buffer: fallback, hash: hashBuffer(fallback), source: "default" };
   }
   return null;
+}
+
+export async function resolveSquareThumb(dirs) {
+  const target = dirs?.squareThumbFile || DEFAULT_SQUARE_THUMB;
+  const square =
+    (await readIfNonEmpty(target)) ||
+    (target !== DEFAULT_SQUARE_THUMB ? await readIfNonEmpty(DEFAULT_SQUARE_THUMB) : null);
+  if (square) {
+    return { buffer: square, hash: hashBuffer(square), source: "square" };
+  }
+  return resolveMenuThumb(dirs);
 }
 
 export async function prepareHeaderImage(sock, thumb) {
@@ -69,6 +83,56 @@ export async function prepareCardThumb(thumb) {
     .resize(360, 202, { fit: "cover" })
     .jpeg({ quality: 72, progressive: false })
     .toBuffer();
+}
+
+export async function prepareAdThumb(thumb) {
+  const raw = Buffer.isBuffer(thumb) ? thumb : thumb?.buffer;
+  if (!Buffer.isBuffer(raw) || !raw.length) return null;
+  const hash = (thumb && !Buffer.isBuffer(thumb) && thumb.hash) || hashBuffer(raw);
+  const key = `${hash}:256`;
+  const hit = adThumbCache.get(key);
+  if (hit) return hit;
+
+  const sharp = await loadSharp();
+  const optimized = await sharp(raw)
+    .resize(256, 256, { fit: "cover" })
+    .jpeg({ quality: 80, mozjpeg: true, progressive: false })
+    .toBuffer();
+
+  if (adThumbCache.size >= MAX_AD_THUMB_CACHE) {
+    adThumbCache.delete(adThumbCache.keys().next().value);
+  }
+  adThumbCache.set(key, optimized);
+  return optimized;
+}
+
+export function buildOrderQuote({ title = "Yuzuken", message = "", thumbnail = null } = {}) {
+  const cleanTitle = String(title || "Yuzuken").trim();
+  const cleanMsg = String(message || cleanTitle).trim();
+  return {
+    key: {
+      id: "YUZUKEN-ORDER",
+      fromMe: false,
+      participant: "0@s.whatsapp.net",
+      remoteJid: "status@broadcast"
+    },
+    message: {
+      orderMessage: {
+        orderId: "YUZUKEN",
+        ...(Buffer.isBuffer(thumbnail) && thumbnail.length ? { thumbnail } : {}),
+        itemCount: 1,
+        status: 1,
+        surface: 1,
+        message: cleanMsg,
+        orderTitle: cleanTitle,
+        sellerJid: "0@s.whatsapp.net",
+        token: "YUZUKEN",
+        totalAmount1000: 0,
+        totalCurrencyCode: "IDR",
+        messageVersion: 1
+      }
+    }
+  };
 }
 
 export async function saveCustomThumb(dirs, rawBuffer) {

@@ -22,6 +22,8 @@ export function createDirs(rootDir = DEFAULT_ROOT) {
     ytCookiesFile: path.join(data, "shoko.txt"),
     assets: path.join(root, "kaku", "hyomen"),
     defaultThumbFile: path.join(root, "kaku", "hyomen", "mokuroku.jpg"),
+    squareThumbFile: path.join(root, "kaku", "hyomen", "kamon.jpg"),
+    portraitThumbFile: path.join(root, "kaku", "hyomen", "tate.jpg"),
     customThumbFile: path.join(data, "monsho.jpg"),
     backups: path.join(data, "hokan")
   };

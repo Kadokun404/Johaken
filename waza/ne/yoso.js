@@ -1,7 +1,7 @@
 import { clearCustomThumb, hasCustomThumb, saveCustomThumb } from "#hyomen/monsho.js";
 import { tone } from "#hyomen/hibiki.js";
 
-const MODES = new Set(["footer", "card", "plain"]);
+const MODES = new Set(["ad", "footer", "card", "plain"]);
 
 const yuzuken = async (frame) => {
   const store = frame.runtime.stores.style;
@@ -10,7 +10,7 @@ const yuzuken = async (frame) => {
 
   if (sub === "mode") {
     const mode = rest.toLowerCase();
-    if (!MODES.has(mode)) return frame.note("Modes: footer, card, plain.");
+    if (!MODES.has(mode)) return frame.note("Modes: ad, footer, card, plain.");
     await store.patch({ mode });
     return frame.ok(`Display mode set to ${tone.title(mode)}.`);
   }
@@ -84,8 +84,8 @@ yuzuken.meta = {
   cmd: ["style", "theme"],
   desc: "Switch display surface mode, menu thumbnail, and preview metadata",
   category: "root",
-  usage: "{p}style <show | mode footer|card|plain | thumb [on|off|reset] | title <t> | desc <d> | url <u> | reset>",
-  examples: ["{p}style show", "{p}style mode footer", "{p}style thumb off", "{p}style thumb reset"]
+  usage: "{p}style <show | mode ad|footer|card|plain | thumb [on|off|reset] | title <t> | desc <d> | url <u> | reset>",
+  examples: ["{p}style show", "{p}style mode ad", "{p}style mode footer", "{p}style thumb off"]
 };
 yuzuken.policy = { ownerOnly: true };
 

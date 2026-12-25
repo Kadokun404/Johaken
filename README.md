@@ -34,9 +34,10 @@ pm2 save
 
 ## display modes
 
-switch at runtime with `.style mode <footer|card|plain>` (owner only):
+switch at runtime with `.style mode <ad|footer|card|plain>` (owner only):
 
-- `footer` *(default)* — minimal `body.text` label, main output inside `interactiveMessage.footer.text`, optional native flow button (`single_select` on `.menu`).
+- `ad` *(default)* — compact `externalAdReply` square thumbnail + verified quoted `orderMessage` header (`interactiveMessage` menus keep their 16:9 banner + dropdown with the same `orderMessage` quote).
+- `footer` — minimal `body.text` label, main output inside `interactiveMessage.footer.text`, optional native flow button (`single_select` on `.menu`).
 - `card` — `extendedTextMessage` link preview card with plain fallback.
 - `plain` — clean plain text message.
 
