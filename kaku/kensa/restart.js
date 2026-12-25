@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import restartCmd from "#waza/ne/saikido.js";
 import sysCmd from "#waza/ne/taikaku.js";
 import { createDirs } from "#settei/michi.js";
 import { YuzukenRuntime } from "#kaku/shinzou.js";
@@ -75,7 +76,10 @@ test("restart sends 'wait...' quoting sender and sends 'im back, let's play toge
     };
     const frame = createFrame({ rawMessage: rawMsg, sock: sock1, runtime: runtime1 });
     frame.alias = "restart";
-    await sysCmd(frame);
+    assert.ok(!sysCmd.meta.cmd.includes("restart"), "root.sys must not contain restart alias");
+    assert.equal(restartCmd.meta.id, "root.restart");
+    assert.equal(runtime1.loader.resolve("restart")?.id, "root.restart");
+    await restartCmd(frame);
 
     assert.equal(sock1.sent.length, 1);
     assert.equal(sock1.sent[0].content.text, "wait...");

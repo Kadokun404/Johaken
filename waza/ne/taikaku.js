@@ -91,13 +91,6 @@ async function runAsyncEval(code, ctx) {
 }
 
 const yuzuken = async (frame) => {
-  if (frame.alias === "restart") {
-    await frame.runtime.stores.rebootMark.mark(frame.jid, frame.rawMessage);
-    await frame.plain("wait...");
-    setTimeout(() => process.exit(0), 600).unref();
-    return;
-  }
-
   const code = frame.argText;
 
   if (frame.alias === "$") {
@@ -122,11 +115,11 @@ yuzuken.menu = false;
 yuzuken.meta = {
   id: "root.sys",
   name: "Sys",
-  cmd: ["eval", "restart", "$", "!", "!!"],
-  desc: "Owner shell exec, sync/async eval, and restart",
+  cmd: ["eval", "$", "!", "!!"],
+  desc: "Owner shell exec and sync/async eval",
   category: "owner",
-  usage: "$ <shell> · ! <js> · !! <async js> · eval <js> · restart",
-  examples: ["$ ls -la", "! 1 + 1", "!! await Promise.resolve(42)", "restart"]
+  usage: "$ <shell> · ! <js> · !! <async js> · eval <js>",
+  examples: ["$ ls -la", "! 1 + 1", "!! await Promise.resolve(42)"]
 };
 yuzuken.policy = { ownerOnly: true, bypassPrefix: true, hidden: true, locked: true, cooldownMs: 0 };
 
