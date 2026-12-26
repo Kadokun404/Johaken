@@ -64,7 +64,8 @@ switch at runtime with `.style mode <ad|footer|card|plain>` or `.reply custom -a
 | `media` | `media.xhamster` | `xh`, `xhamster` | xhamster video metadata/streams (1080p HLS & direct MP4) or search |
 | `tools` | `media.cat` | `cat`, `readfile`, `viewdoc` | preview code/text with Copy button or resend docs/media natively |
 | `tools` | `media.tourl` | `tourl`, `upload` | upload media/files to direct URL with Copy URL button |
-| `tools` | `tools.lens` | `lens`, `googlelens`, `glens` | Google Lens search link for image, sticker, video frame, or URL |
+| `tools` | `tools.lens` | `lens`, `googlelens`, `glens` | 5-card visual search carousel (thumbnails + Copy) & Google Lens link |
+| `tools` | `tools.fetch` | `f`, `fetch` | fetch URL (arg or reply) and respond by type (image/video/audio/JSON/text/file) |
 | `group` | `room.join` | `join` | join via invite link + approval tracker |
 | `group` | `room.greet` | `welcome`, `greet` | join/leave templates |
 | `group` | `room.nolink` | `antilink`, `nolink` | delete default, optional 3-strike auto-kick / kick / warn |

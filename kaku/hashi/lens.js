@@ -7,9 +7,14 @@ import { loadSharp } from "#hashi/harigami.js";
 import {
   DEFAULT_HEADERS,
   LENS_ORIGIN,
+  BING_KNOWLEDGE_URL,
   parseLensRedirect,
+  parseBingKnowledge,
   lensByBuffer,
-  lensByUrl
+  lensByUrl,
+  visualSearchByBuffer,
+  visualSearchByUrl,
+  searchLens
 } from "../../scrape/lens.js";
 
 const MAX_DIMENSION = 1280;
@@ -74,7 +79,12 @@ export async function prepareLensImage(buffer, kind = "imageMessage") {
 export {
   DEFAULT_HEADERS,
   LENS_ORIGIN,
+  BING_KNOWLEDGE_URL,
   parseLensRedirect,
+  parseBingKnowledge,
   lensByBuffer,
-  lensByUrl
+  lensByUrl,
+  visualSearchByBuffer,
+  visualSearchByUrl,
+  searchLens
 };

@@ -1,8 +1,12 @@
+import crypto from "node:crypto";
+import { prepareWAMessageMedia } from "baileys";
 import { tone } from "#hyomen/hibiki.js";
-import { lensByBuffer, lensByUrl, prepareLensImage } from "#hashi/lens.js";
+import { NATIVE_FLOW_NODES, quoteInfo } from "#hyomen/todoke.js";
+import { DEFAULT_HEADERS, searchLens, prepareLensImage } from "#hashi/lens.js";
 
 const MEDIA_KINDS = ["imageMessage", "stickerMessage", "videoMessage", "documentMessage"];
 const URL_RE = /^https?:\/\/[^\s]+/i;
+const MAX_RESULTS = 5;
 
 function resolveKind(picked) {
   if (!picked) return null;
@@ -14,6 +18,123 @@ function resolveKind(picked) {
     return null;
   }
   return picked.kind;
+}
+
+async function fetchCardImage(url) {
+  if (!url) return null;
+  try {
+    const res = await fetch(url, {
+      headers: DEFAULT_HEADERS,
+      signal: AbortSignal.timeout(10_000)
+    });
+    if (!res.ok) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    return buf.length ? buf : null;
+  } catch {
+    return null;
+  }
+}
+
+async function sendResultsCarousel(frame, results, { googleLensUrl = null, sourceLabel = "Image" } = {}) {
+  const { sock, jid, rawMessage } = frame;
+  const top = results.slice(0, MAX_RESULTS);
+
+  if (top.length && typeof sock.relayMessage === "function" && typeof sock.waUploadToServer === "function") {
+    try {
+      const preparedCards = await Promise.all(
+        top.map(async (item, idx) => {
+          const imgBuf = await fetchCardImage(item.thumbnailUrl || item.imageUrl || item.contentUrl);
+          let header = { title: `${idx + 1}. ${(item.title || "Result").slice(0, 60)}`, hasMediaAttachment: false };
+          if (imgBuf) {
+            try {
+              const media = await prepareWAMessageMedia({ image: imgBuf }, { upload: sock.waUploadToServer });
+              if (media?.imageMessage) {
+                header = {
+                  imageMessage: media.imageMessage,
+                  title: `${idx + 1}. ${(item.title || "Result").slice(0, 60)}`,
+                  hasMediaAttachment: true
+                };
+              }
+            } catch {
+              // Keep text header if upload fails for one card
+            }
+          }
+
+          return {
+            header,
+            body: { text: (item.title || "Visual match").slice(0, 120) },
+            footer: { text: item.domain || "visual search" },
+            nativeFlowMessage: {
+              buttons: [
+                {
+                  name: "cta_copy",
+                  buttonParamsJson: JSON.stringify({
+                    display_text: "Copy URL",
+                    copy_code: item.url
+                  })
+                },
+                {
+                  name: "cta_url",
+                  buttonParamsJson: JSON.stringify({
+                    display_text: "Open",
+                    url: item.url,
+                    merchant_url: item.url
+                  })
+                }
+              ],
+              messageVersion: 1
+            }
+          };
+        })
+      );
+
+      const headerFooter = googleLensUrl
+        ? `Source: ${sourceLabel} · ${top.length} results\nLens: ${googleLensUrl}`
+        : `Source: ${sourceLabel} · ${top.length} results`;
+
+      const ctxInfo = quoteInfo(rawMessage);
+      return await sock.relayMessage(
+        jid,
+        {
+          interactiveMessage: {
+            body: { text: "Google Lens · Visual Search" },
+            footer: { text: headerFooter },
+            carouselMessage: {
+              cards: preparedCards,
+              messageVersion: 1
+            },
+            ...(ctxInfo ? { contextInfo: ctxInfo } : {})
+          },
+          messageContextInfo: { messageSecret: crypto.randomBytes(32) }
+        },
+        { additionalNodes: NATIVE_FLOW_NODES }
+      );
+    } catch {
+      // Fall back to SheetBuilder below
+    }
+  }
+
+  const lines = top.map(
+    (item, idx) => `${idx + 1}. ${item.title || "Match"}${item.domain ? ` (${item.domain})` : ""}\n   ${item.url}`
+  );
+  const footerParts = [];
+  if (lines.length) footerParts.push(lines.join("\n"));
+  if (googleLensUrl) footerParts.push(`Google Lens:\n${googleLensUrl}`);
+  const footer = footerParts.join("\n\n") || "No results found.";
+
+  const sheet = frame
+    .sheet()
+    .title("Google Lens")
+    .body(`${sourceLabel} · ${top.length || 0} results`)
+    .footer(footer);
+  if (googleLensUrl) {
+    sheet.copyButton("Copy Lens URL", googleLensUrl);
+    sheet.urlButton("Open Lens", googleLensUrl);
+  } else if (top[0]?.url) {
+    sheet.copyButton("Copy URL", top[0].url);
+    sheet.urlButton("Open", top[0].url);
+  }
+  return sheet.send(`Google Lens\n\n${footer}`);
 }
 
 const yuzuken = async (frame) => {
@@ -48,61 +169,35 @@ const yuzuken = async (frame) => {
 
     try {
       const prepared = await prepareLensImage(rawBuf, effectiveKind);
-      const res = await lensByBuffer(prepared.buffer, {
+      const data = await searchLens(prepared.buffer, {
         fileName: prepared.fileName,
         mimeType: prepared.mimeType,
         width: prepared.width,
-        height: prepared.height
+        height: prepared.height,
+        limit: MAX_RESULTS
       });
-
-      const footer = tone.pairs(
-        [
-          ["Source", tone.title(prepared.sourceKind)],
-          ["Size", `${prepared.width}x${prepared.height}`],
-          ["URL", res.url],
-          ["Note", "Open in browser (Google search HTML requires JS)"]
-        ],
-        7
-      );
-
-      await frame
-        .sheet()
-        .title("Google Lens")
-        .body("Visual search link ready")
-        .footer(footer)
-        .copyButton("Copy Lens URL", res.url)
-        .urlButton("Open Lens", res.url)
-        .send(`Google Lens\n\n${footer}`);
+      await sendResultsCarousel(frame, data.results, {
+        googleLensUrl: data.googleLensUrl,
+        sourceLabel: `${tone.title(prepared.sourceKind)} (${prepared.width}x${prepared.height})`
+      });
       await frame.react("✅").catch(() => {});
       return;
     } catch (err) {
       await frame.react("❌").catch(() => {});
-      return frame.err(err?.message || "Google Lens failed.");
+      return frame.err(err?.message || "Visual search failed.");
     }
   }
 
   try {
-    const res = await lensByUrl(urlArg);
-    const footer = tone.pairs(
-      [
-        ["Source", "URL"],
-        ["URL", res.url],
-        ["Note", "Open in browser (Google search HTML requires JS)"]
-      ],
-      7
-    );
-    await frame
-      .sheet()
-      .title("Google Lens")
-      .body("Visual search link ready")
-      .footer(footer)
-      .copyButton("Copy Lens URL", res.url)
-      .urlButton("Open Lens", res.url)
-      .send(`Google Lens\n\n${footer}`);
+    const data = await searchLens(urlArg, { limit: MAX_RESULTS });
+    await sendResultsCarousel(frame, data.results, {
+      googleLensUrl: data.googleLensUrl,
+      sourceLabel: "URL"
+    });
     await frame.react("✅").catch(() => {});
   } catch (err) {
     await frame.react("❌").catch(() => {});
-    return frame.err(err?.message || "Google Lens failed.");
+    return frame.err(err?.message || "Visual search failed.");
   }
 };
 
@@ -111,12 +206,12 @@ yuzuken.meta = {
   id: "tools.lens",
   name: "Lens",
   cmd: ["lens", "googlelens", "glens"],
-  desc: "Upload an image, sticker, or video frame to Google Lens and return the search link",
+  desc: "Visual search (5-card carousel with thumbnails & Copy buttons + Google Lens link) for image, sticker, video, or URL",
   category: "tools",
   usage: "{p}lens [image-url] (reply or caption image/sticker/video)",
   guide: [
     ["{p}lens", "Reply to or caption an image, sticker, or video"],
-    ["{p}lens <image-url>", "Search an image URL on Google Lens"]
+    ["{p}lens <image-url>", "Search an image URL and return 5 visual matches"]
   ],
   examples: ["{p}lens", "{p}lens https://example.com/photo.jpg"]
 };
