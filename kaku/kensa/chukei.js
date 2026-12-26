@@ -8,7 +8,9 @@ import { proto } from "baileys";
 import { createDirs } from "#settei/michi.js";
 import { YuzukenRuntime } from "#kaku/shinzou.js";
 import { makeInMemoryStore } from "#kura/zo.js";
+import { LruCache } from "#kura/kioku.js";
 import { createFrame } from "#tsushin/waku.js";
+import { handleReactionDelete } from "#tsushin/kiki.js";
 import runCmd from "#waza/ne/ugoku.js";
 
 const rootDir = path.resolve(import.meta.dirname, "..", "..");
@@ -408,6 +410,154 @@ test("run executes JSON relay files/text, sendMessage JSON, replied JS like sock
     await sendMsg(runtime, sock, { conversation: "run 1 + 1" }, { jid: ROOM_JID, participant: GUEST_JID });
     const denyOut = sock.sent[sock.sent.length - 1];
     assert.match(denyOut.message?.interactiveMessage?.footer?.text || denyOut.content?.text || "", /Owner access only/);
+  } finally {
+    await Promise.all([runtime.stores.people.flush(), runtime.stores.threads.flush()]);
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("handleReactionDelete deletes any message on owner ❌, ignores non-owners and bot self-reactions, and dedupes", async () => {
+  const { runtime, tmp } = await createTestRuntime("yuzuken-rxdel-");
+  const sock = mockSock();
+  const recent = new LruCache(64, 10_000);
+  const ownerLid = "192703086256253@lid";
+  runtime.stores.people.upsert({ lid: ownerLid, pn: OWNER_JID, name: "Johaken" });
+
+  try {
+    // 1. Owner reacts ❌ to bot's own interactive/YZK message in group & DM
+    const botMsgId = "YZK-INTERACTIVE-01";
+    const okGroupBot = await handleReactionDelete(
+      runtime,
+      {
+        key: { remoteJid: ROOM_JID, id: botMsgId, fromMe: true },
+        reaction: { key: { remoteJid: ROOM_JID, participant: OWNER_JID, id: "RX1", fromMe: false }, text: "❌" }
+      },
+      sock,
+      recent
+    );
+    assert.equal(okGroupBot, true);
+    assert.deepEqual(sock.sent[sock.sent.length - 1].content, {
+      delete: { remoteJid: ROOM_JID, id: botMsgId, fromMe: true }
+    });
+
+    const dmBotId = "YZK-DM-01";
+    const okDmBot = await handleReactionDelete(
+      runtime,
+      {
+        key: { remoteJid: OWNER_JID, id: dmBotId, fromMe: true },
+        reaction: { key: { remoteJid: OWNER_JID, id: "RX2", fromMe: false }, text: "❌\uFE0F" }
+      },
+      sock,
+      recent
+    );
+    assert.equal(okDmBot, true);
+    assert.deepEqual(sock.sent[sock.sent.length - 1].content, {
+      delete: { remoteJid: OWNER_JID, id: dmBotId, fromMe: true }
+    });
+
+    // 2. Owner reacts ❌ via @lid to another member's message in a group (uses stored participant)
+    const memberMsgId = "MEM-MSG-01";
+    runtime.store.upsertMessage({
+      key: { remoteJid: ROOM_JID, id: memberMsgId, fromMe: false, participant: GUEST_JID },
+      message: { conversation: "spam" }
+    });
+    const okLidAdmin = await handleReactionDelete(
+      runtime,
+      {
+        key: { remoteJid: ROOM_JID, id: memberMsgId, fromMe: false },
+        reaction: { key: { remoteJid: ROOM_JID, participant: ownerLid, id: "RX3", fromMe: false }, text: "❌" }
+      },
+      sock,
+      recent
+    );
+    assert.equal(okLidAdmin, true);
+    assert.deepEqual(sock.sent[sock.sent.length - 1].content, {
+      delete: { remoteJid: ROOM_JID, id: memberMsgId, fromMe: false, participant: GUEST_JID }
+    });
+
+    // 3. Bot's own programmatic ❌ error reaction (fromMe: true, YZK-...) is ignored
+    const countBeforeSelf = sock.sent.length;
+    const ignoredSelf = await handleReactionDelete(
+      runtime,
+      {
+        key: { remoteJid: ROOM_JID, id: "USER-ERR-01", fromMe: false, participant: GUEST_JID },
+        reaction: { key: { remoteJid: ROOM_JID, id: "YZK-ERR-99", fromMe: true }, text: "❌" }
+      },
+      sock,
+      recent
+    );
+    assert.equal(ignoredSelf, false);
+    assert.equal(sock.sent.length, countBeforeSelf);
+
+    // 4. Human reacting ❌ from the bot's own phone (fromMe: true, non-YZK id) deletes target
+    const phoneTargetId = "PHONE-DEL-01";
+    const okPhone = await handleReactionDelete(
+      runtime,
+      {
+        key: { remoteJid: ROOM_JID, id: phoneTargetId, fromMe: false, participant: GUEST_JID },
+        reaction: { key: { remoteJid: ROOM_JID, id: "3EB012345678", fromMe: true }, text: "❌" }
+      },
+      sock,
+      recent
+    );
+    assert.equal(okPhone, true);
+    assert.deepEqual(sock.sent[sock.sent.length - 1].content, {
+      delete: { remoteJid: ROOM_JID, id: phoneTargetId, fromMe: false, participant: GUEST_JID }
+    });
+
+    // 5. Non-owner reacting ❌ is ignored
+    const countBeforeGuest = sock.sent.length;
+    const ignoredGuest = await handleReactionDelete(
+      runtime,
+      {
+        key: { remoteJid: ROOM_JID, id: "SAFE-01", fromMe: true },
+        reaction: { key: { remoteJid: ROOM_JID, participant: GUEST_JID, id: "RX5", fromMe: false }, text: "❌" }
+      },
+      sock,
+      recent
+    );
+    assert.equal(ignoredGuest, false);
+    assert.equal(sock.sent.length, countBeforeGuest);
+
+    // 6. Non-❌ emoji and empty un-react are ignored
+    assert.equal(
+      await handleReactionDelete(
+        runtime,
+        {
+          key: { remoteJid: ROOM_JID, id: "SAFE-02", fromMe: true },
+          reaction: { key: { remoteJid: ROOM_JID, participant: OWNER_JID, id: "RX6", fromMe: false }, text: "👍" }
+        },
+        sock,
+        recent
+      ),
+      false
+    );
+    assert.equal(
+      await handleReactionDelete(
+        runtime,
+        {
+          key: { remoteJid: ROOM_JID, id: "SAFE-02", fromMe: true },
+          reaction: { key: { remoteJid: ROOM_JID, participant: OWNER_JID, id: "RX7", fromMe: false }, text: "" }
+        },
+        sock,
+        recent
+      ),
+      false
+    );
+
+    // 7. Dedupe cache prevents double-delete for the same target
+    const countBeforeDup = sock.sent.length;
+    const dup = await handleReactionDelete(
+      runtime,
+      {
+        key: { remoteJid: ROOM_JID, id: botMsgId, fromMe: true },
+        reaction: { key: { remoteJid: ROOM_JID, participant: OWNER_JID, id: "RX8", fromMe: false }, text: "❌" }
+      },
+      sock,
+      recent
+    );
+    assert.equal(dup, false);
+    assert.equal(sock.sent.length, countBeforeDup);
   } finally {
     await Promise.all([runtime.stores.people.flush(), runtime.stores.threads.flush()]);
     await fs.rm(tmp, { recursive: true, force: true });
