@@ -42,7 +42,7 @@ switch at runtime with `.style mode <ad|footer|card|plain>` or `.reply custom -a
 - `card` — `extendedTextMessage` link preview card with plain fallback.
 - `plain` — clean plain text message.
 
-## commands (34)
+## commands (35)
 
 | category | id | aliases | note |
 | :--- | :--- | :--- | :--- |
@@ -58,6 +58,7 @@ switch at runtime with `.style mode <ad|footer|card|plain>` or `.reply custom -a
 | `downloader` | `media.pin` | `pin` | 20 HD Pinterest photos as one album with bookmark dedupe |
 | `downloader` | `media.deezer` | `deezer`, `dz` | deezer track/album/playlist/artist lookup & 30s MP3 preview |
 | `downloader` | `media.y2mate` | `y2mate`, `ym`, `ytdl` | youtube MP4 (up to 1080p) & MP3 via y2mate.sbs |
+| `downloader` | `media.threads` | `threads`, `tsdl`, `th`, `tdl` | download Threads photos, videos, or mixed carousels as a WhatsApp album |
 | `media` | `media.webp` | `sticker`, `s`, `toimg` | png/image ↔ 512×512 webp sticker |
 | `media` | `media.hd` | `hd`, `upscale`, `remini` | AI upscale images 2x or 4x via iloveimg.com |
 | `media` | `media.xhamster` | `xh`, `xhamster` | xhamster video metadata/streams (1080p HLS & direct MP4) or search |
