@@ -42,7 +42,7 @@ switch at runtime with `.style mode <ad|footer|card|plain>` or `.reply custom -a
 - `card` — `extendedTextMessage` link preview card with plain fallback.
 - `plain` — clean plain text message.
 
-## commands (35)
+## commands (36)
 
 | category | id | aliases | note |
 | :--- | :--- | :--- | :--- |
@@ -64,6 +64,7 @@ switch at runtime with `.style mode <ad|footer|card|plain>` or `.reply custom -a
 | `media` | `media.xhamster` | `xh`, `xhamster` | xhamster video metadata/streams (1080p HLS & direct MP4) or search |
 | `tools` | `media.cat` | `cat`, `readfile`, `viewdoc` | preview code/text with Copy button or resend docs/media natively |
 | `tools` | `media.tourl` | `tourl`, `upload` | upload media/files to direct URL with Copy URL button |
+| `tools` | `tools.lens` | `lens`, `googlelens`, `glens` | Google Lens search link for image, sticker, video frame, or URL |
 | `group` | `room.join` | `join` | join via invite link + approval tracker |
 | `group` | `room.greet` | `welcome`, `greet` | join/leave templates |
 | `group` | `room.nolink` | `antilink`, `nolink` | delete default, optional 3-strike auto-kick / kick / warn |
