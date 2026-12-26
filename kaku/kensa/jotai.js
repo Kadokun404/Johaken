@@ -156,6 +156,27 @@ test(".self ignores non-owners in groups while allowing owner and fromMe; .publi
     const countBeforePublicGuest = sock.sent.length;
     await emit(runtime, sock, ".info", { jid: ROOM_JID, participant: USER_JID });
     assert.equal(sock.sent.length, countBeforePublicGuest + 1);
+
+    // Human fromMe commands from the bot phone work with owner access in Public mode
+    const countBeforePublicSelf = sock.sent.length;
+    await emit(runtime, sock, "! 2 + 2", { jid: ROOM_JID, fromMe: true, id: "HUMAN-PUBLIC-1" });
+    assert.equal(sock.sent.length, countBeforePublicSelf + 1);
+    assert.equal(lastText(sock), "4");
+
+    // YZK- self frames must still be blocked in Public mode to avoid infinite loops
+    const countBeforePublicLoop = sock.sent.length;
+    await emit(runtime, sock, ".info", { jid: ROOM_JID, fromMe: true, id: "YZK-LOOP-2" });
+    assert.equal(sock.sent.length, countBeforePublicLoop);
+
+    // Messages from the bot's own PN are recognized as owner even without fromMe
+    const botFrame = await emit(runtime, sock, "! 3 + 3", {
+      jid: ROOM_JID,
+      participant: "15550001234@s.whatsapp.net",
+      fromMe: false,
+      id: "BOT-PN-1"
+    });
+    assert.equal(botFrame.isOwner, true);
+    assert.equal(lastText(sock), "6");
   } finally {
     await flushAndStop(runtime);
     await fs.rm(tmp, { recursive: true, force: true });

@@ -99,9 +99,18 @@ export function createFrame({ rawMessage, sock, runtime, roomMeta = null }) {
   );
 
   const owners = runtime?.config?.ownerNumbers || new Set();
+  const botDigits = new Set(
+    [runtime?.config?.botPhone, phoneDigits(sock?.user?.id)].filter(Boolean)
+  );
   const mappedDigits = sender.lid ? runtime?.stores?.people?.digitsOf?.(sender.lid) : "";
+  const isBotSelf = Boolean(
+    (sender.digits && botDigits.has(sender.digits)) ||
+      (mappedDigits && botDigits.has(mappedDigits)) ||
+      (sender.lid && sock?.user?.lid && areJidsSameUser(sender.lid, sock.user.lid))
+  );
   const isOwner = Boolean(
     key.fromMe ||
+      isBotSelf ||
       (sender.digits && owners.has(sender.digits)) ||
       (mappedDigits && owners.has(mappedDigits))
   );

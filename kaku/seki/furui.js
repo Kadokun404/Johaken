@@ -8,12 +8,7 @@ export async function filterGuard(frame, next) {
   const activeBotName = frame.sock?.user?.name || runtime.config.botName;
   const locked = runtime.stores?.botLock?.isLocked?.(activeBotName) ?? false;
 
-  if (frame.fromMe) {
-    if (frame.isSelfFrame) return;
-    if (isPublic && !runtime.config.selfMode) return;
-  } else if (frame.isSelfFrame) {
-    return;
-  }
+  if (frame.isSelfFrame) return;
 
   // Self mode: ignore all non-owner and non-fromMe messages
   if (!isPublic && !frame.isOwner && !frame.fromMe) return;

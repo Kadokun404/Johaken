@@ -23,7 +23,8 @@ async function isOwnerReactor(runtime, reactorKey, remoteJid, sock) {
   }
 
   const owners = runtime?.config?.ownerNumbers || new Set();
-  if (!owners.size) return false;
+  const botPhone = runtime?.config?.botPhone || "";
+  if (!owners.size && !botPhone && !sock?.user?.id && !sock?.user?.lid) return false;
 
   const candidates = isJidGroup(remoteJid)
     ? [reactorKey.participant, reactorKey.participantAlt]
@@ -34,9 +35,11 @@ async function isOwnerReactor(runtime, reactorKey, remoteJid, sock) {
 
   for (const c of candidates) {
     if (!c) continue;
-    if (owners.has(phoneDigits(c))) return true;
+    if (isBotJid(c, sock)) return true;
+    const cDigits = phoneDigits(c);
+    if (cDigits && (owners.has(cDigits) || (botPhone && cDigits === botPhone))) return true;
     const knownDigits = runtime?.stores?.people?.digitsOf?.(c);
-    if (knownDigits && owners.has(knownDigits)) return true;
+    if (knownDigits && (owners.has(knownDigits) || (botPhone && knownDigits === botPhone))) return true;
 
     for (const p of members) {
       if (
