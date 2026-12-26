@@ -12,6 +12,8 @@
       "env": {
         "NODE_ENV": "production",
         "MALLOC_ARENA_MAX": "1",
+        "MALLOC_MMAP_THRESHOLD_": "131072",
+        "MALLOC_TRIM_THRESHOLD_": "131072",
         "UV_THREADPOOL_SIZE": "2",
         "VIPS_CONCURRENCY": "1"
       }

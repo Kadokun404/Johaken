@@ -284,3 +284,16 @@ export async function composeWelcomeCard({
     .jpeg({ quality: 82, mozjpeg: true, progressive: false })
     .toBuffer();
 }
+
+export function clearThumbCaches(sock = null) {
+  let cleared = adThumbCache.size;
+  adThumbCache.clear();
+  if (sock) {
+    const perSock = socketThumbCache.get(sock);
+    if (perSock) {
+      cleared += perSock.size;
+      perSock.clear();
+    }
+  }
+  return cleared;
+}

@@ -49,6 +49,19 @@ export class LruCache {
     return this.#entries.delete(key);
   }
 
+  prune() {
+    if (this.#ttlMs <= 0) return 0;
+    let removed = 0;
+    const now = Date.now();
+    for (const [k, entry] of this.#entries) {
+      if (now > entry.exp) {
+        this.#entries.delete(k);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
   clear() {
     this.#entries.clear();
   }

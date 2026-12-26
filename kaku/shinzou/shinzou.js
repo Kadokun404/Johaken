@@ -4,6 +4,7 @@ import { readConfig } from "#settei/kankyoku.js";
 import { createTerm, renderBootHeader } from "#kaku/mado.js";
 import { buildChain } from "#kaku/kusari.js";
 import { CommandLoader } from "#kaku/yomikomi.js";
+import { collectGarbage } from "#kaku/seiso.js";
 import { createStores } from "#kura/tana.js";
 import { makeInMemoryStore } from "#kura/zo.js";
 import { createFrame } from "#tsushin/waku.js";
@@ -172,6 +173,14 @@ export class YuzukenRuntime {
     const frame = createFrame({ rawMessage, sock, runtime: this, roomMeta });
     await this.chain(frame);
     return frame;
+  }
+
+  collectGarbage(opts) {
+    return collectGarbage(this, opts);
+  }
+
+  gc(opts) {
+    return collectGarbage(this, opts);
   }
 
   async stop() {

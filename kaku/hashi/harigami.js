@@ -15,6 +15,16 @@ export async function loadSharp() {
   return sharpMod;
 }
 
+export function flushSharpCache() {
+  if (!sharpMod) return false;
+  try {
+    sharpMod.cache(false);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function loadWebp() {
   if (!webpMod) {
     const mod = await import("node-webpmux");

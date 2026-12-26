@@ -434,6 +434,32 @@ export function makeInMemoryStore(config = {}) {
     }
   };
 
+  const prune = ({ keepMessagesPerJid = 5 } = {}) => {
+    const keep = Math.max(0, Number(keepMessagesPerJid) || 0);
+    let removedMessages = 0;
+    for (const [jid, bucket] of Object.entries(messages)) {
+      const list = bucket.all();
+      const extra = list.length - keep;
+      if (extra > 0) {
+        for (let i = 0; i < extra; i++) {
+          const id = list[i]?.key?.id;
+          if (id && bucket.delete(id)) removedMessages += 1;
+        }
+      }
+      if (bucket.length === 0) {
+        delete messages[jid];
+        bucketOrder.delete(jid);
+      }
+    }
+    const clearedGroups = groupOrder.size;
+    for (const jid of Object.keys(groupMetadata)) delete groupMetadata[jid];
+    groupOrder.clear();
+    const clearedPresences = presenceOrder.size;
+    for (const jid of Object.keys(presences)) delete presences[jid];
+    presenceOrder.clear();
+    return { removedMessages, clearedGroups, clearedPresences };
+  };
+
   const stats = () => {
     let totalMessages = 0;
     for (const bucket of Object.values(messages)) {
@@ -468,6 +494,7 @@ export function makeInMemoryStore(config = {}) {
     fromJSON,
     writeToFile,
     readFromFile,
+    prune,
     stats
   };
 }

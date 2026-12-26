@@ -36,6 +36,8 @@ export function evalContext(frame) {
     adapters: frame.runtime.adapters,
     config: frame.runtime.config,
     loader: frame.runtime.loader,
+    gc: (opts) => frame.runtime.gc(opts),
+    collectGarbage: (opts) => frame.runtime.gc(opts),
     proto,
     NATIVE_FLOW_NODES,
     quoteInfo

@@ -44,6 +44,15 @@ function setMediaEntry(sock, cacheKey, media) {
   map.set(cacheKey, { media, at: Date.now() });
 }
 
+export function clearMediaCache(sock = null) {
+  if (!sock) return 0;
+  const map = sockMediaCache.get(sock);
+  if (!map) return 0;
+  const count = map.size;
+  map.clear();
+  return count;
+}
+
 function matchesAdmin(roomMeta, candidates = []) {
   const members = roomMeta?.participants || [];
   if (!members.length || !candidates.length) return false;
