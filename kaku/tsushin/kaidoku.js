@@ -247,7 +247,7 @@ class Quoted {
   }
 }
 
-export function decodeQuoted(raw, sock, caches, people) {
+export function decodeQuoted(raw, sock, caches, people, store = null) {
   const msg = unwrapMessage(raw?.message);
   const kind = decodeKind(msg);
   const ctx = kind ? msg?.[kind]?.contextInfo : null;
@@ -257,7 +257,10 @@ export function decodeQuoted(raw, sock, caches, people) {
   const id = ctx?.stanzaId || "";
   const participant = ctx?.participant || "";
   const remoteJid = raw?.key?.remoteJid || "";
-  const cached = id && caches?.messages ? caches.messages.get(`${remoteJid}:${id}`) : null;
+  const cached =
+    (id && store?.loadMessage?.(remoteJid, id)) ||
+    (id && caches?.messages ? caches.messages.get(`${remoteJid}:${id}`) : null) ||
+    null;
   const resolved = unwrapMessage(cached?.message || qMsg);
   const qKind = decodeKind(resolved);
   const fromMe = Boolean(
@@ -268,6 +271,12 @@ export function decodeQuoted(raw, sock, caches, people) {
     (participant.endsWith("@lid") ? people?.byLid?.(participant) : people?.byPn?.(participant)) || null;
   const qKey = { id, remoteJid, participant, fromMe };
   const rawNode = wrapInspect({ key: qKey, message: resolved }, { deep: false });
+  Object.defineProperty(rawNode, "fullMessage", {
+    value: cached?.message || qMsg,
+    enumerable: false,
+    writable: true,
+    configurable: true
+  });
   const quoted = new Quoted(
     {
       key: qKey,

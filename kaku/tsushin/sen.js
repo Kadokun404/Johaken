@@ -17,6 +17,7 @@ export class WaClient {
   #dirs;
   #config;
   #caches;
+  #store;
   #log;
   #sock = null;
   #auth = null;
@@ -25,10 +26,11 @@ export class WaClient {
   #closing = false;
   #listener = null;
 
-  constructor({ dirs, config, caches, log }) {
+  constructor({ dirs, config, caches, store = null, log }) {
     this.#dirs = dirs;
     this.#config = config;
     this.#caches = caches;
+    this.#store = store;
     this.#log = log;
   }
 
@@ -82,6 +84,15 @@ export class WaClient {
       auth: this.#auth.state,
       logger: createWaLogger(this.#config.waLogLevel),
       cachedGroupMetadata: (jid) => this.#roomMeta(jid, ref),
+      getMessage: async (key) => {
+        const hit = key?.id ? this.#store?.loadMessage?.(key.remoteJid, key.id) : null;
+        if (hit?.message) return hit.message;
+        const cached =
+          key?.remoteJid && key?.id
+            ? this.#caches?.messages?.get(`${key.remoteJid}:${key.id}`)
+            : null;
+        return cached?.message || undefined;
+      },
       connectTimeoutMs: 60_000,
       defaultQueryTimeoutMs: 60_000,
       keepAliveIntervalMs: 25_000,
@@ -91,18 +102,35 @@ export class WaClient {
     });
     ref = sock;
     this.#sock = sock;
+    if (this.#store) {
+      this.#store.bind(sock.ev);
+      sock.store = this.#store;
+    }
 
     const rawSend = sock.sendMessage.bind(sock);
     sock.sendMessage = async (jid, content, opts = {}) => {
       if (!opts.messageId) opts = { ...opts, messageId: makeMessageId() };
-      return rawSend(jid, content, opts);
+      const sent = await rawSend(jid, content, opts);
+      if (sent?.key?.id) {
+        this.#store?.upsertMessage?.(sent);
+        this.#caches?.messages?.set(`${jid}:${sent.key.id}`, sent);
+      }
+      return sent;
     };
 
     if (typeof sock.relayMessage === "function") {
       const rawRelay = sock.relayMessage.bind(sock);
       sock.relayMessage = async (jid, message, opts = {}) => {
         if (!opts.messageId) opts = { ...opts, messageId: makeMessageId() };
-        return rawRelay(jid, message, opts);
+        const res = await rawRelay(jid, message, opts);
+        const record = {
+          key: { id: opts.messageId, remoteJid: jid, fromMe: true },
+          message,
+          messageTimestamp: Math.floor(Date.now() / 1000)
+        };
+        this.#store?.upsertMessage?.(record);
+        this.#caches?.messages?.set(`${jid}:${opts.messageId}`, record);
+        return res;
       };
     }
 

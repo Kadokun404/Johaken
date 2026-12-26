@@ -59,6 +59,7 @@ export function bindEvents(runtime, client) {
       for (const rawMessage of messages) {
         if (!rawMessage?.key?.remoteJid) continue;
         if (rawMessage.key.id) {
+          runtime.store?.upsertMessage?.(rawMessage);
           runtime.stores.caches.messages.set(`${rawMessage.key.remoteJid}:${rawMessage.key.id}`, rawMessage);
         }
         if (type === "notify") {

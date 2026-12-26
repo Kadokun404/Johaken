@@ -5,6 +5,7 @@ import { createTerm, renderBootHeader } from "#kaku/mado.js";
 import { buildChain } from "#kaku/kusari.js";
 import { CommandLoader } from "#kaku/yomikomi.js";
 import { createStores } from "#kura/tana.js";
+import { makeInMemoryStore } from "#kura/zo.js";
 import { createFrame } from "#tsushin/waku.js";
 import { WaClient } from "#tsushin/sen.js";
 import { bindEvents } from "#tsushin/kiki.js";
@@ -25,6 +26,7 @@ export class YuzukenRuntime {
     this.dirs = dirsOverride || createDirs(rootDir);
     this.log = createTerm(this.config.botName.toLowerCase(), this.config.logLevel);
     this.stores = null;
+    this.store = null;
     this.loader = null;
     this.adapters = null;
     this.client = null;
@@ -40,6 +42,7 @@ export class YuzukenRuntime {
     ]);
 
     this.stores = await createStores(this.dirs, this.config);
+    this.store = makeInMemoryStore({ logger: this.log.child("store") });
     this.loader = new CommandLoader({
       commandsDir: this.dirs.commands,
       trashDir: this.dirs.trash,
@@ -92,6 +95,7 @@ export class YuzukenRuntime {
       dirs: this.dirs,
       config: this.config,
       caches: this.stores.caches,
+      store: this.store,
       log: this.log.child("wire")
     });
     bindEvents(this, this.client);
@@ -131,6 +135,7 @@ export class YuzukenRuntime {
   async ingest(rawMessage, sockOverride = null) {
     const sock = sockOverride || this.client?.getSocket();
     if (!sock || !rawMessage?.key?.remoteJid) return null;
+    if (rawMessage.key.id) this.store?.upsertMessage?.(rawMessage);
 
     const jid = rawMessage.key.remoteJid;
     let roomMeta = null;

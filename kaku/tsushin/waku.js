@@ -90,7 +90,13 @@ export function createFrame({ rawMessage, sock, runtime, roomMeta = null }) {
   const text = decodeText(rawMsg, kind);
   const action = decodeAction(rawMsg);
   const sender = decodeSender(rawMessage, sock, runtime?.stores?.people);
-  const quoted = decodeQuoted(rawMessage, sock, runtime?.stores?.caches, runtime?.stores?.people);
+  const quoted = decodeQuoted(
+    rawMessage,
+    sock,
+    runtime?.stores?.caches,
+    runtime?.stores?.people,
+    runtime?.store
+  );
 
   const owners = runtime?.config?.ownerNumbers || new Set();
   const mappedDigits = sender.lid ? runtime?.stores?.people?.digitsOf?.(sender.lid) : "";

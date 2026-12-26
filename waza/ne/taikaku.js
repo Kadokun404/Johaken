@@ -1,15 +1,17 @@
 import { exec } from "node:child_process";
 import util from "node:util";
+import { proto } from "baileys";
+import { NATIVE_FLOW_NODES, quoteInfo } from "#hyomen/todoke.js";
 
 const WA_CHUNK_SIZE = 60_000;
 
-function formatValue(val) {
+export function formatValue(val) {
   return typeof val === "string"
     ? val
     : util.inspect(val, { depth: null, maxArrayLength: null, maxStringLength: null });
 }
 
-async function sendOutput(frame, text) {
+export async function sendOutput(frame, text) {
   const body = String(text || "(no output)");
   if (body.length <= WA_CHUNK_SIZE) {
     return frame.plain(body);
@@ -22,16 +24,21 @@ async function sendOutput(frame, text) {
   return last;
 }
 
-function evalContext(frame) {
+export function evalContext(frame) {
   return {
     frame,
     m: frame,
     jid: frame.jid,
     runtime: frame.runtime,
     sock: frame.sock,
+    store: frame.runtime.store,
     stores: frame.runtime.stores,
+    adapters: frame.runtime.adapters,
     config: frame.runtime.config,
-    loader: frame.runtime.loader
+    loader: frame.runtime.loader,
+    proto,
+    NATIVE_FLOW_NODES,
+    quoteInfo
   };
 }
 
@@ -60,7 +67,7 @@ function runShell(command, cwd) {
   });
 }
 
-function runSyncEval(code, ctx) {
+export function runSyncEval(code, ctx) {
   const names = Object.keys(ctx);
   const values = Object.values(ctx);
   let fn;
@@ -73,7 +80,7 @@ function runSyncEval(code, ctx) {
   return fn(...values);
 }
 
-async function runAsyncEval(code, ctx) {
+export async function runAsyncEval(code, ctx) {
   const names = Object.keys(ctx);
   const values = Object.values(ctx);
   let fn;
