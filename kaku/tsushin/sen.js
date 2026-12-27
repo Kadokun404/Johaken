@@ -8,9 +8,59 @@ import makeWASocket, {
   useMultiFileAuthState
 } from "baileys";
 import { createWaLogger } from "#kaku/mado.js";
+import { buildInteractiveFormMessage } from "#tsushin/yoshiki.js";
 
 function makeMessageId() {
   return `YZK-${crypto.randomBytes(12).toString("hex").toUpperCase()}`;
+}
+
+export function attachSocketWrappers(sock, { store = null, caches = null } = {}) {
+  if (typeof sock.relayMessage === "function") {
+    const rawRelay = sock.relayMessage.bind(sock);
+    sock.relayMessage = async (jid, message, opts = {}) => {
+      if (!opts.messageId) opts = { ...opts, messageId: makeMessageId() };
+      const res = await rawRelay(jid, message, opts);
+      const record = {
+        key: { id: opts.messageId, remoteJid: jid, fromMe: true },
+        message,
+        messageTimestamp: Math.floor(Date.now() / 1000)
+      };
+      store?.upsertMessage?.(record);
+      caches?.messages?.set(`${jid}:${opts.messageId}`, record);
+      return res;
+    };
+  }
+
+  const rawSend = sock.sendMessage.bind(sock);
+  sock.sendMessage = async (jid, content, opts = {}) => {
+    if (!opts.messageId) opts = { ...opts, messageId: makeMessageId() };
+    if (content && typeof content === "object" && content.interactive?.form) {
+      const { message, additionalNodes } = await buildInteractiveFormMessage(content, sock, opts);
+      await sock.relayMessage(jid, message, {
+        messageId: opts.messageId,
+        additionalNodes,
+        ...(opts.additionalAttributes ? { additionalAttributes: opts.additionalAttributes } : {}),
+        ...(opts.useCachedGroupMetadata !== undefined
+          ? { useCachedGroupMetadata: opts.useCachedGroupMetadata }
+          : {}),
+        ...(opts.statusJidList ? { statusJidList: opts.statusJidList } : {}),
+        ...(opts.groupStatus !== undefined ? { groupStatus: opts.groupStatus } : {})
+      });
+      return {
+        key: { id: opts.messageId, remoteJid: jid, fromMe: true },
+        message,
+        messageTimestamp: Math.floor(Date.now() / 1000)
+      };
+    }
+    const sent = await rawSend(jid, content, opts);
+    if (sent?.key?.id) {
+      store?.upsertMessage?.(sent);
+      caches?.messages?.set(`${jid}:${sent.key.id}`, sent);
+    }
+    return sent;
+  };
+
+  return sock;
 }
 
 export class WaClient {
@@ -107,32 +157,7 @@ export class WaClient {
       sock.store = this.#store;
     }
 
-    const rawSend = sock.sendMessage.bind(sock);
-    sock.sendMessage = async (jid, content, opts = {}) => {
-      if (!opts.messageId) opts = { ...opts, messageId: makeMessageId() };
-      const sent = await rawSend(jid, content, opts);
-      if (sent?.key?.id) {
-        this.#store?.upsertMessage?.(sent);
-        this.#caches?.messages?.set(`${jid}:${sent.key.id}`, sent);
-      }
-      return sent;
-    };
-
-    if (typeof sock.relayMessage === "function") {
-      const rawRelay = sock.relayMessage.bind(sock);
-      sock.relayMessage = async (jid, message, opts = {}) => {
-        if (!opts.messageId) opts = { ...opts, messageId: makeMessageId() };
-        const res = await rawRelay(jid, message, opts);
-        const record = {
-          key: { id: opts.messageId, remoteJid: jid, fromMe: true },
-          message,
-          messageTimestamp: Math.floor(Date.now() / 1000)
-        };
-        this.#store?.upsertMessage?.(record);
-        this.#caches?.messages?.set(`${jid}:${opts.messageId}`, record);
-        return res;
-      };
-    }
+    attachSocketWrappers(sock, { store: this.#store, caches: this.#caches });
 
     sock.ev.process(async (events) => {
       if (events["creds.update"] && this.#auth?.saveCreds) {

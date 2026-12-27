@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { getBizNodeForMessage, normalizeMessageContent, proto } from "baileys";
 import { decodeKind, unwrapMessage } from "#tsushin/kaidoku.js";
 import { NATIVE_FLOW_NODES } from "#hyomen/todoke.js";
+import { FORM_BIZ_NODE, isFormInteractiveMessage } from "#tsushin/yoshiki.js";
 
 const PROTO_MSG_KEYS = new Set(
   Object.getOwnPropertyNames(proto.Message.prototype).filter(
@@ -20,7 +21,8 @@ const SEND_KEYS = new Set([
   "poll",
   "location",
   "contacts",
-  "forward"
+  "forward",
+  "interactive"
 ]);
 
 const SECRET_REQUIRED_KEYS = [
@@ -72,6 +74,7 @@ function cleanMessageObject(raw) {
 
 export function computeRelayNodes(message) {
   if (!message) return undefined;
+  if (isFormInteractiveMessage(message)) return [FORM_BIZ_NODE];
   const bizNode = getBizNodeForMessage(message);
   if (bizNode) return [bizNode];
 

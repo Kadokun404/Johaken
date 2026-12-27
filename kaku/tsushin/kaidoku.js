@@ -7,6 +7,7 @@ import {
   jidNormalizedUser,
   normalizeMessageContent
 } from "baileys";
+import { FORM_NATIVE_FLOW, parseFormAnswers } from "#tsushin/yoshiki.js";
 
 export function unwrapMessage(message) {
   if (!message || typeof message !== "object") return null;
@@ -85,10 +86,14 @@ export function decodeAction(message) {
   if (rawParams) {
     try {
       const parsed = JSON.parse(rawParams);
+      const flowName = inner.interactiveResponseMessage?.nativeFlowResponseMessage?.name || "";
+      const answers = flowName === FORM_NATIVE_FLOW ? parseFormAnswers(parsed) : undefined;
       return {
         kind: "interactive",
         id: String(parsed.id || parsed.selected_id || ""),
-        label: inner.interactiveResponseMessage?.body?.text || String(parsed.display_text || "")
+        label: inner.interactiveResponseMessage?.body?.text || String(parsed.display_text || ""),
+        ...(flowName ? { name: flowName } : {}),
+        ...(answers ? { answers } : {})
       };
     } catch {
       return null;
