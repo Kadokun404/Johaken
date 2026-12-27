@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import pinCmd from "#waza/baitai/pinterest.js";
-import { clearSession } from "#hashi/pinterest.js";
+import { clearSession, parsePinterestUrl } from "#hashi/pinterest.js";
 import { createFrame } from "#tsushin/waku.js";
 
 function makeSock() {
@@ -500,3 +500,128 @@ test("pin resolves quoted pin.it redirect URL and downloads the pin", async () =
     clearSession();
   }
 });
+
+test("pin handles /sent/ redirect for both pin download and pin-to-board fallback with Unicode slug", async () => {
+  const origFetch = globalThis.fetch;
+  clearSession();
+  const jid = "120363000000000784@g.us";
+  const encSlug = "%E1%85%A0%E1%85%A0ms2-lee-ye-bin";
+  const decSlug = decodeURIComponent(encSlug);
+  const boardHeaders = [];
+  let boardSlugOption = null;
+
+  globalThis.fetch = async (url, init = {}) => {
+    const s = String(url);
+    if (s === "https://www.pinterest.com/") return homeResponse();
+    if (s === "https://pin.it/6pMW8rqSQ") {
+      const res = new Response(null, { status: 200 });
+      Object.defineProperty(res, "url", {
+        value:
+          "https://www.pinterest.com/pin/1086563847649787351/sent/?invite_code=9d4106d89baa499f9c57ac8d44a698bd&sender=1117948444909477592&sfo=1"
+      });
+      return res;
+    }
+    if (s.includes("PinResource")) {
+      return Response.json({
+        resource_response: {
+          data: {
+            id: "1086563847649787351",
+            title: "Sent Pin",
+            images: { orig: { url: "https://i.pinimg.com/originals/sent.jpg" } },
+            board: {
+              id: "1086563916288516523",
+              name: "Lee Ye-Bin",
+              url: `/be_er86/${encSlug}/`
+            }
+          }
+        }
+      });
+    }
+    if (s.includes("BoardResource")) {
+      const hdr = new Headers(init.headers);
+      boardHeaders.push(hdr.get("x-pinterest-source-url") || "");
+      const data = JSON.parse(new URL(s).searchParams.get("data"));
+      boardSlugOption = data.options.slug;
+      return Response.json({
+        resource_response: {
+          data: {
+            id: "1086563916288516523",
+            name: "Lee Ye-Bin",
+            url: `/be_er86/${encSlug}/`,
+            pin_count: 65,
+            follower_count: 10,
+            section_count: 0,
+            owner: { username: "be_er86" }
+          }
+        }
+      });
+    }
+    if (s.includes("BoardFeedResource")) {
+      const hdr = new Headers(init.headers);
+      boardHeaders.push(hdr.get("x-pinterest-source-url") || "");
+      return Response.json({
+        resource_response: {
+          data: [
+            { id: "201", type: "pin", ...photoPin(201) },
+            { id: "202", type: "pin", ...photoPin(202) }
+          ],
+          bookmark: "-end-"
+        }
+      });
+    }
+    return new Response(Buffer.from(`bytes:${s}`, "utf8"), { status: 200 });
+  };
+
+  try {
+    const sPin = await runPin(jid, ["https://pin.it/6pMW8rqSQ"]);
+    const img = sPin.sent.find((x) => x.content?.image);
+    assert.ok(img, "expected pin image from /sent/ redirect");
+    assert.match(img.content.caption, /Sent Pin/);
+
+    const sBoard = await runPin(jid, ["board", "https://pin.it/6pMW8rqSQ"]);
+    const album = sBoard.sent.find((x) => x.content?.album);
+    const items = sBoard.sent.filter((x) => x.content?.image);
+    assert.deepEqual(album?.content?.album, { expectedImageCount: 2, expectedVideoCount: 0 });
+    assert.equal(items.length, 2);
+    assert.match(items[0].content.caption || "", /Lee Ye-Bin/);
+    assert.equal(boardSlugOption, decSlug);
+    assert.ok(boardHeaders.length >= 2);
+    for (const h of boardHeaders) {
+      assert.match(h, /^[\x20-\x7E]*$/, `expected ASCII-only X-Pinterest-Source-Url header, got: ${h}`);
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+    clearSession();
+  }
+});
+
+test("parsePinterestUrl strips /sent/ suffixes and parses board section URLs", () => {
+  assert.deepEqual(
+    parsePinterestUrl("https://www.pinterest.com/pin/1086563847649787351/sent/?invite_code=abc&sfo=1"),
+    {
+      type: "pin",
+      id: "1086563847649787351",
+      url: "https://www.pinterest.com/pin/1086563847649787351/"
+    }
+  );
+  assert.deepEqual(parsePinterestUrl("https://www.pinterest.com/alice/my-board/sent/"), {
+    type: "board",
+    username: "alice",
+    slug: "my-board",
+    url: "https://www.pinterest.com/alice/my-board/"
+  });
+  assert.deepEqual(parsePinterestUrl("https://www.pinterest.com/alice/sent/"), {
+    type: "user",
+    username: "alice",
+    tab: "profile",
+    url: "https://www.pinterest.com/alice/"
+  });
+  assert.deepEqual(parsePinterestUrl("https://www.pinterest.com/alice/my-board/my-section/"), {
+    type: "board",
+    username: "alice",
+    slug: "my-board",
+    section: "my-section",
+    url: "https://www.pinterest.com/alice/my-board/"
+  });
+});
+

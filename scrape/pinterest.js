@@ -109,6 +109,10 @@ async function getSession(forceRefresh = false, timeoutMs = 20_000) {
   return sessionPromise;
 }
 
+function toAsciiHeader(value) {
+  return String(value || "").replace(/[^\x20-\x7E]/g, (ch) => encodeURIComponent(ch));
+}
+
 async function apiGet(
   resource,
   sourceUrl,
@@ -117,9 +121,10 @@ async function apiGet(
   { timeoutMs = 20_000, _retried = false } = {}
 ) {
   const session = await getSession(_retried, timeoutMs);
+  const safeSourceUrl = toAsciiHeader(sourceUrl || "/");
   const data = JSON.stringify({ options: options || {}, context: {} });
   const url = `${ORIGIN}/resource/${resource}/get/?source_url=${encodeURIComponent(
-    sourceUrl
+    safeSourceUrl
   )}&data=${encodeURIComponent(data)}`;
 
   const res = await fetch(url, {
@@ -129,7 +134,7 @@ async function apiGet(
       "X-Requested-With": "XMLHttpRequest",
       "X-APP-VERSION": session.appVer,
       "X-Pinterest-AppState": "active",
-      "X-Pinterest-Source-Url": sourceUrl,
+      "X-Pinterest-Source-Url": safeSourceUrl,
       ...(handler ? { "X-Pinterest-PWS-Handler": handler } : {}),
       ...(session.csrf ? { "X-CSRFToken": session.csrf } : {}),
       ...(session.cookie ? { Cookie: session.cookie } : {}),
@@ -202,9 +207,9 @@ function parsePinterestUrl(rawUrl) {
     return { type: "short", url: clean };
   }
 
-  const pathname = parsed.pathname.replace(/\/+$/, "") || "/";
+  const pathname = parsed.pathname.replace(/\/+$/, "").replace(/\/sent$/i, "") || "/";
 
-  const pinMatch = pathname.match(/^\/pin\/(?:[^/]*--)?(\d{6,24}|e1_[A-Za-z0-9_-]+)$/i);
+  const pinMatch = pathname.match(/^\/pin\/(?:[^/]*--)?(\d{6,24}|e1_[A-Za-z0-9_-]+)(?:\/|$)/i);
   if (pinMatch) {
     const id = pinMatch[1];
     return { type: "pin", id, url: `${ORIGIN}/pin/${id}/` };
@@ -233,6 +238,21 @@ function parsePinterestUrl(rawUrl) {
       }
     });
 
+  if (parts.length === 3) {
+    const [seg1, seg2, seg3] = parts;
+    const s1 = seg1.toLowerCase();
+    const s2 = seg2.toLowerCase();
+    if (!RESERVED_PATHS.has(s1) && !RESERVED_PATHS.has(s2) && !seg2.startsWith("_")) {
+      return {
+        type: "board",
+        username: seg1,
+        slug: seg2,
+        section: seg3,
+        url: `${ORIGIN}/${encodeURIComponent(seg1)}/${encodeURIComponent(seg2)}/`,
+      };
+    }
+  }
+
   if (parts.length === 2) {
     const [seg1, seg2] = parts;
     const s1 = seg1.toLowerCase();
@@ -243,7 +263,7 @@ function parsePinterestUrl(rawUrl) {
           type: "user",
           username: seg1,
           tab: s2,
-          url: `${ORIGIN}/${seg1}/${s2}/`,
+          url: `${ORIGIN}/${encodeURIComponent(seg1)}/${s2}/`,
         };
       }
       if (!RESERVED_PATHS.has(s2) && !seg2.startsWith("_")) {
@@ -251,7 +271,7 @@ function parsePinterestUrl(rawUrl) {
           type: "board",
           username: seg1,
           slug: seg2,
-          url: `${ORIGIN}/${seg1}/${seg2}/`,
+          url: `${ORIGIN}/${encodeURIComponent(seg1)}/${encodeURIComponent(seg2)}/`,
         };
       }
     }
@@ -264,7 +284,7 @@ function parsePinterestUrl(rawUrl) {
         type: "user",
         username: seg1,
         tab: "profile",
-        url: `${ORIGIN}/${seg1}/`,
+        url: `${ORIGIN}/${encodeURIComponent(seg1)}/`,
       };
     }
   }
@@ -1370,11 +1390,20 @@ async function getBoard(input, slugOrOpts, maybeOpts) {
   } else {
     opts = slugOrOpts || {};
     const resolved = await resolvePinterestUrl(String(input || "").trim());
-    if (!resolved || resolved.type !== "board") {
+    if (resolved?.type === "pin") {
+      const pin = await getPin(resolved.id, { resolveMp4: false });
+      const boardParsed = pin?.board?.url ? parsePinterestUrl(pin.board.url) : null;
+      if (!boardParsed || boardParsed.type !== "board" || !boardParsed.username || !boardParsed.slug) {
+        throw new Error(`Link points to a pin without a public board: ${input}`);
+      }
+      username = boardParsed.username;
+      slug = boardParsed.slug;
+    } else if (!resolved || resolved.type !== "board") {
       throw new Error(`Invalid Pinterest board URL: ${input}`);
+    } else {
+      username = resolved.username;
+      slug = resolved.slug;
     }
-    username = resolved.username;
-    slug = resolved.slug;
   }
 
   if (!username || !slug) {
@@ -1383,7 +1412,7 @@ async function getBoard(input, slugOrOpts, maybeOpts) {
 
   const limit = opts.limit ?? 20;
   const resolveMp4 = Boolean(opts.resolveMp4);
-  const sourceUrl = `/${username}/${slug}/`;
+  const sourceUrl = `/${encodeURIComponent(username)}/${encodeURIComponent(slug)}/`;
 
   const rr = await apiGet(
     "BoardResource",
