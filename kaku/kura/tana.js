@@ -521,17 +521,20 @@ function buildPendingJoinsStore(store) {
   };
 }
 
-function buildBotModeStore(store) {
+function buildBotModeStore(store, defaultPublic = true) {
   return {
     store,
     isPublic() {
       const d = store.get();
-      return d.isPublic !== undefined ? Boolean(d.isPublic) : true;
+      return d.isPublic !== undefined ? Boolean(d.isPublic) : defaultPublic;
+    },
+    isSelf() {
+      return !this.isPublic();
     },
     get() {
       const d = store.get();
       return {
-        isPublic: d.isPublic !== undefined ? Boolean(d.isPublic) : true,
+        isPublic: d.isPublic !== undefined ? Boolean(d.isPublic) : defaultPublic,
         updatedAt: d.updatedAt || null,
         updatedBy: d.updatedBy || null
       };
@@ -608,6 +611,7 @@ function buildBotLockStore(store) {
 }
 
 export async function createStores(dirs, config) {
+  const defaultPublic = !config.selfMode;
   const defaultStyle = {
     mode: config.displayMode,
     title: config.link.title,
@@ -631,7 +635,7 @@ export async function createStores(dirs, config) {
     rebootMark: new DiskJson(path.join(dirs.db, "saikido.json"), { jid: null, quoted: null, text: null, at: null }),
     pendingJoins: new DiskJson(path.join(dirs.db, "machi.json"), { items: {} }),
     botMode: new DiskJson(dirs.botModeFile || path.join(dirs.data, "jotai.json"), {
-      isPublic: true,
+      isPublic: defaultPublic,
       updatedAt: null,
       updatedBy: null
     }),
@@ -655,7 +659,7 @@ export async function createStores(dirs, config) {
     aiMemory: buildAiMemoryStore(rawStores.aiMemory),
     rebootMark: buildRebootMarkStore(rawStores.rebootMark),
     pendingJoins: buildPendingJoinsStore(rawStores.pendingJoins),
-    botMode: buildBotModeStore(rawStores.botMode),
+    botMode: buildBotModeStore(rawStores.botMode, defaultPublic),
     botLock: buildBotLockStore(rawStores.botLock),
     caches: {
       messages: new LruCache(150, 10 * 60 * 1000),

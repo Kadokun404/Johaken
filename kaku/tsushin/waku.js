@@ -112,16 +112,38 @@ export function createFrame({ rawMessage, sock, runtime, roomMeta = null }) {
     [runtime?.config?.botPhone, phoneDigits(sock?.user?.id)].filter(Boolean)
   );
   const mappedDigits = sender.lid ? runtime?.stores?.people?.digitsOf?.(sender.lid) : "";
+  let roomDigits = "";
+  if (isGroup && Array.isArray(roomMeta?.participants)) {
+    const senderRef = sender.lid || key.participant || "";
+    if (senderRef) {
+      for (const p of roomMeta.participants) {
+        if (
+          (p?.id && areJidsSameUser(p.id, senderRef)) ||
+          (p?.lid && areJidsSameUser(p.lid, senderRef))
+        ) {
+          if (p.phoneNumber) {
+            roomDigits = phoneDigits(p.phoneNumber);
+            if (sender.lid && runtime?.stores?.people) {
+              runtime.stores.people.upsert({ lid: sender.lid, pn: p.phoneNumber });
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
   const isBotSelf = Boolean(
     (sender.digits && botDigits.has(sender.digits)) ||
       (mappedDigits && botDigits.has(mappedDigits)) ||
+      (roomDigits && botDigits.has(roomDigits)) ||
       (sender.lid && sock?.user?.lid && areJidsSameUser(sender.lid, sock.user.lid))
   );
   const isOwner = Boolean(
     key.fromMe ||
       isBotSelf ||
       (sender.digits && owners.has(sender.digits)) ||
-      (mappedDigits && owners.has(mappedDigits))
+      (mappedDigits && owners.has(mappedDigits)) ||
+      (roomDigits && owners.has(roomDigits))
   );
 
   const senderIds = [sender.pn, sender.lid, key.participant, key.participantAlt].filter(Boolean);

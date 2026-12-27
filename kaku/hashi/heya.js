@@ -125,7 +125,15 @@ export class RoomOps {
     return cfg.waOnly ? WA_LINK_RE.test(text) : ANY_URL_RE.test(text);
   }
 
+  #isSilentMode(sock = null) {
+    const isPublic = this.#stores?.botMode?.isPublic?.() ?? true;
+    if (!isPublic) return true;
+    const activeBotName = sock?.user?.name || this.#config?.botName || "";
+    return Boolean(this.#stores?.botLock?.isLocked?.(activeBotName));
+  }
+
   async inspect(frame) {
+    if (this.#isSilentMode(frame.sock)) return false;
     if (!frame.isGroup || frame.isOwner || frame.isAdmin) return false;
     const cfg = this.#rooms.get(frame.jid).nolink;
     if (!this.violates(frame.text, cfg)) return false;
@@ -200,6 +208,7 @@ export class RoomOps {
   }
 
   async onParticipantChange(ev, sock) {
+    if (this.#isSilentMode(sock)) return;
     const { id: roomJid, participants = [], action } = ev || {};
     if (!roomJid || (action !== "add" && action !== "remove") || !participants.length) return;
 

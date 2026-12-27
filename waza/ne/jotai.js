@@ -6,13 +6,19 @@ const yuzuken = async (frame) => {
   const targetName = frame.argText.trim() || null;
 
   if (cmd === "self") {
+    if (!botMode.isPublic()) {
+      return frame.reply("Already self", { head: "Mode" });
+    }
     await botMode.setPublic(false, frame.digits);
-    return frame.reply("Switched to Self mode · only owner and bot self-messages are accepted.", {
+    return frame.reply("Switched to Self mode · only owner and fromMe are accepted.", {
       head: "Mode"
     });
   }
 
   if (cmd === "public") {
+    if (botMode.isPublic()) {
+      return frame.reply("Already public", { head: "Mode" });
+    }
     await botMode.setPublic(true, frame.digits);
     return frame.reply("Switched to Public mode · all group members can use commands.", {
       head: "Mode"

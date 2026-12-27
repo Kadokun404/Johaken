@@ -46,7 +46,10 @@ async function isOwnerReactor(runtime, reactorKey, remoteJid, sock) {
         (p?.id && areJidsSameUser(p.id, c)) ||
         (p?.lid && areJidsSameUser(p.lid, c))
       ) {
-        if (p.phoneNumber && owners.has(phoneDigits(p.phoneNumber))) return true;
+        if (p.phoneNumber) {
+          const pDigits = phoneDigits(p.phoneNumber);
+          if (pDigits && (owners.has(pDigits) || (botPhone && pDigits === botPhone))) return true;
+        }
       }
     }
 
@@ -59,7 +62,8 @@ async function isOwnerReactor(runtime, reactorKey, remoteJid, sock) {
         const pn = await sock.signalRepository.lidMapping.getPNForLID(c);
         if (pn) {
           runtime?.stores?.people?.upsert?.({ lid: c, pn });
-          if (owners.has(phoneDigits(pn))) return true;
+          const pDigits = phoneDigits(pn);
+          if (pDigits && (owners.has(pDigits) || (botPhone && pDigits === botPhone))) return true;
         }
       } catch {
         // Ignore LID lookup failure
@@ -171,7 +175,12 @@ export function bindEvents(runtime, client) {
         runtime.log.error(`participant pending join error: ${err.message}`);
       }
       try {
-        await runtime.adapters.roomOps.onParticipantChange(ev, sock);
+        const isPublic = runtime.stores?.botMode?.isPublic?.() ?? true;
+        const activeBotName = sock?.user?.name || runtime.config.botName;
+        const locked = runtime.stores?.botLock?.isLocked?.(activeBotName) ?? false;
+        if (isPublic && !locked) {
+          await runtime.adapters.roomOps.onParticipantChange(ev, sock);
+        }
       } catch (err) {
         runtime.log.error(`participant update error: ${err.message}`);
       }

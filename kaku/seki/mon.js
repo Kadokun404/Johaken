@@ -4,6 +4,11 @@ export async function gateGuard(frame, next) {
   const p = cmd.policy;
   const { loader, stores, config } = frame.runtime;
 
+  const isPublic = stores?.botMode?.isPublic?.() ?? true;
+  if (!isPublic && !frame.isOwner && !frame.fromMe) {
+    return;
+  }
+
   const activeBotName = frame.sock?.user?.name || config.botName;
   if (stores?.botLock?.isLocked?.(activeBotName)) {
     if (!(frame.isOwner && frame.alias === "unlock")) {

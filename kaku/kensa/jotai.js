@@ -271,3 +271,132 @@ test("ping uses emoji reaction and no command uses tofu-box punctuation reaction
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test(".self and .public reply with 'Already self' / 'Already public' without mutating updatedAt", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yuzuken-already-mode-"));
+  const runtime = await bootTempRuntime(tmp);
+  const sock = makeSock();
+
+  try {
+    assert.equal(runtime.stores.botMode.isPublic(), true);
+    assert.equal(runtime.stores.botMode.isSelf(), false);
+    const initialUpdatedAt = runtime.stores.botMode.get().updatedAt;
+
+    await emit(runtime, sock, ".public", { jid: OWNER_JID });
+    assert.equal(lastText(sock), "Already public");
+    assert.equal(runtime.stores.botMode.get().updatedAt, initialUpdatedAt);
+
+    await emit(runtime, sock, ".self", { jid: OWNER_JID });
+    assert.match(lastText(sock), /Self mode/);
+    assert.equal(runtime.stores.botMode.isPublic(), false);
+    assert.equal(runtime.stores.botMode.isSelf(), true);
+    const selfUpdatedAt = runtime.stores.botMode.get().updatedAt;
+    assert.ok(selfUpdatedAt);
+
+    await emit(runtime, sock, ".self", { jid: OWNER_JID });
+    assert.equal(lastText(sock), "Already self");
+    assert.equal(runtime.stores.botMode.get().updatedAt, selfUpdatedAt);
+
+    await emit(runtime, sock, ".public", { jid: OWNER_JID });
+    assert.match(lastText(sock), /Public mode/);
+    const pubUpdatedAt = runtime.stores.botMode.get().updatedAt;
+    assert.ok(pubUpdatedAt);
+
+    await emit(runtime, sock, ".public", { jid: OWNER_JID });
+    assert.equal(lastText(sock), "Already public");
+    assert.equal(runtime.stores.botMode.get().updatedAt, pubUpdatedAt);
+  } finally {
+    await flushAndStop(runtime);
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Self mode blocks non-owners, anti-link, and welcome cards while allowing owner LID via roomMeta and human fromMe", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yuzuken-self-strict-"));
+  const runtime = await bootTempRuntime(tmp);
+  const ownerLid = "900000000000001@lid";
+  const sock = makeSock();
+  const baseGroupMetadata = sock.groupMetadata.bind(sock);
+  sock.groupMetadata = async (jid) => {
+    const meta = await baseGroupMetadata(jid);
+    return {
+      ...meta,
+      participants: [
+        ...meta.participants,
+        { id: ownerLid, lid: ownerLid, phoneNumber: OWNER_JID, admin: "superadmin" }
+      ]
+    };
+  };
+
+  try {
+    await runtime.stores.rooms.patchNolink(ROOM_JID, { enabled: true });
+    await runtime.stores.rooms.patchGreet(ROOM_JID, { enabled: true });
+
+    await emit(runtime, sock, ".self", { jid: OWNER_JID });
+    assert.match(lastText(sock), /Self mode/);
+    const baseline = sock.sent.length;
+
+    // Non-owner regular cmd, owner-only cmd, DM, and anti-link violation are all silent
+    await emit(runtime, sock, ".info", { jid: ROOM_JID, participant: USER_JID });
+    await emit(runtime, sock, ".self", { jid: ROOM_JID, participant: USER_JID });
+    await emit(runtime, sock, ".public", { jid: ROOM_JID, participant: USER_JID });
+    await emit(runtime, sock, ".ping", { jid: USER_JID });
+    await emit(runtime, sock, "https://chat.whatsapp.com/AbCdEfGhIjKlMnOpQr", {
+      jid: ROOM_JID,
+      participant: USER_JID
+    });
+    assert.equal(sock.sent.length, baseline, "non-owner traffic and anti-link must be silent in self mode");
+
+    // Automatic welcome/goodbye cards are silent in Self mode
+    await runtime.adapters.roomOps.onParticipantChange({ id: ROOM_JID, participants: [USER_JID], action: "add" }, sock);
+    assert.equal(sock.sent.length, baseline, "welcome cards must be silent in self mode");
+
+    // Owner in group via @lid resolved only through roomMeta.participants[].phoneNumber works
+    const lidFrame = await emit(runtime, sock, ".mode", { jid: ROOM_JID, participant: ownerLid });
+    assert.equal(lidFrame.isOwner, true);
+    assert.equal(sock.sent.length, baseline + 1);
+    assert.match(lastText(sock), /Self/);
+
+    // Human fromMe works in both group and non-owner DM, while YZK- self frame stays blocked
+    await emit(runtime, sock, ".ping", { jid: ROOM_JID, fromMe: true, id: "HUMAN-GRP-1" });
+    assert.equal(sock.sent.length, baseline + 3); // react + reply
+    const afterGrp = sock.sent.length;
+
+    await emit(runtime, sock, ".mode", { jid: USER_JID, fromMe: true, id: "HUMAN-DM-1" });
+    assert.equal(sock.sent.length, afterGrp + 1);
+    assert.match(lastText(sock), /Self/);
+
+    await emit(runtime, sock, ".mode", { jid: ROOM_JID, fromMe: true, id: "YZK-SELF-BLOCK" });
+    assert.equal(sock.sent.length, afterGrp + 1, "YZK- self frame must remain blocked");
+
+    // Restoring Public mode resumes automatic welcome cards
+    await emit(runtime, sock, ".public", { jid: OWNER_JID });
+    const afterPub = sock.sent.length;
+    await runtime.adapters.roomOps.onParticipantChange({ id: ROOM_JID, participants: [USER_JID], action: "add" }, sock);
+    assert.ok(sock.sent.length > afterPub, "welcome cards must resume in public mode");
+  } finally {
+    await flushAndStop(runtime);
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("SELF_MODE=1 boots fresh store into Self mode and blocks non-owners immediately", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yuzuken-env-self-"));
+  const runtime = await bootTempRuntime(tmp, { SELF_MODE: "1" });
+  const sock = makeSock();
+
+  try {
+    assert.equal(runtime.stores.botMode.isPublic(), false);
+    assert.equal(runtime.stores.botMode.isSelf(), true);
+
+    await emit(runtime, sock, ".info", { jid: ROOM_JID, participant: USER_JID });
+    assert.equal(sock.sent.length, 0, "non-owner must be blocked immediately when SELF_MODE=1");
+
+    await emit(runtime, sock, ".self", { jid: OWNER_JID });
+    assert.equal(lastText(sock), "Already self");
+  } finally {
+    await flushAndStop(runtime);
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
