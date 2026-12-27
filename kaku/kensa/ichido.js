@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { Browsers, BufferJSON, initAuthCreds } from "baileys";
+import { Browsers, BufferJSON, generateWAMessageFromContent, initAuthCreds } from "baileys";
 import { createDirs } from "#settei/michi.js";
 import { YuzukenRuntime } from "#kaku/shinzou.js";
 import { collectGarbage } from "#kaku/seiso.js";
@@ -423,6 +423,151 @@ test("media.viewonce plugin enforces permissions and renders status", async () =
     await emit(runtime, sock, ".avo reset", { jid: ROOM_JID, participant: ADMIN_JID });
     assert.match(lastText(sock), /inherit global/i);
     assert.equal(runtime.stores.viewOnce.get().chats[ROOM_JID], undefined);
+  } finally {
+    await flushAndStop(runtime);
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("ViewOnce preserves original replied message across disk reload, buffer send, and relay fallback", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yuzuken-vo-origquote-"));
+  const cacheDir = path.join(tmp, "ichiji", "viewonce");
+  const runtime = await bootTempRuntime(tmp);
+  const sock = makeSock();
+  let dlFail = false;
+
+  const adapter = new ViewOnceAdapter({
+    cacheDir,
+    store: runtime.stores.viewOnce,
+    stores: runtime.stores,
+    config: runtime.config,
+    downloader: async () => {
+      if (dlFail) throw new Error("download failed");
+      return Buffer.from("FAKE-VO-BYTES");
+    }
+  });
+  await adapter.init();
+
+  const imgWithReply = {
+    url: "https://mmg.whatsapp.net/reply-pic",
+    mediaKey: FAKE_MEDIA_KEY,
+    mimetype: "image/jpeg",
+    caption: "hai",
+    viewOnce: true,
+    contextInfo: {
+      stanzaId: "RIJAL-1",
+      participant: USER_JID,
+      quotedMessage: { conversation: "apa lo" }
+    }
+  };
+  const voWithReply = {
+    key: { id: "VO-REPLY-1", remoteJid: ROOM_JID, participant: OWNER_JID, fromMe: true },
+    message: { viewOnceMessageV2: { message: { imageMessage: imgWithReply } } }
+  };
+  const voNoReply = {
+    key: { id: "VO-PLAIN-1", remoteJid: ROOM_JID, participant: OWNER_JID, fromMe: true },
+    message: {
+      viewOnceMessageV2: {
+        message: {
+          imageMessage: {
+            url: "https://mmg.whatsapp.net/plain-pic",
+            mediaKey: FAKE_MEDIA_KEY,
+            mimetype: "image/jpeg",
+            caption: "plain"
+          }
+        }
+      }
+    }
+  };
+  const rvoCmdMsg = {
+    key: { id: "RVO-CMD-1", remoteJid: ROOM_JID, participant: OWNER_JID, fromMe: false },
+    message: { conversation: ".rvo" }
+  };
+
+  try {
+    // 1. detectViewOnce extracts originalQuote; null when absent
+    const dReply = detectViewOnce(voWithReply);
+    assert.deepEqual(dReply.originalQuote, {
+      key: { id: "RIJAL-1", remoteJid: ROOM_JID, participant: USER_JID, fromMe: false },
+      message: { conversation: "apa lo" }
+    });
+    assert.equal(detectViewOnce(voNoReply).originalQuote, null);
+
+    // 2. stripViewOnceMessage strips both viewOnce and contextInfo without mutating source
+    const stripped = stripViewOnceMessage(dReply.inner, dReply.kind);
+    assert.equal(stripped.imageMessage.viewOnce, undefined);
+    assert.equal(stripped.imageMessage.contextInfo, undefined);
+    assert.equal(imgWithReply.viewOnce, true);
+    assert.equal(imgWithReply.contextInfo.stanzaId, "RIJAL-1");
+
+    // 3. capture -> reload from disk -> reveal quotes Rijal's message instead of .rvo
+    await adapter.capture(voWithReply, sock);
+    const reloaded = new ViewOnceAdapter({
+      cacheDir,
+      store: runtime.stores.viewOnce,
+      stores: runtime.stores,
+      config: runtime.config,
+      downloader: async () => {
+        throw new Error("should read from disk cache");
+      }
+    });
+    await reloaded.init();
+
+    const emptyQuote = {
+      key: { id: "VO-REPLY-1", remoteJid: ROOM_JID, participant: OWNER_JID },
+      message: { viewOnceMessageV2: { message: { imageMessage: { url: "x" } } } }
+    };
+    const res = await reloaded.reveal({
+      sock,
+      targetJid: ROOM_JID,
+      rawMessage: emptyQuote,
+      quoted: rvoCmdMsg
+    });
+    assert.equal(res.method, "buffer");
+    const sentQuoted = sock.sent[sock.sent.length - 1].opts.quoted;
+    assert.equal(sentQuoted.key.id, "RIJAL-1");
+    assert.equal(sentQuoted.key.participant, USER_JID);
+    assert.equal(sentQuoted.message.conversation, "apa lo");
+
+    // Verify Baileys generateWAMessageFromContent builds a valid contextInfo from targetQuote
+    const built = generateWAMessageFromContent(
+      ROOM_JID,
+      { extendedTextMessage: { text: "check" } },
+      { userJid: sock.user.id, quoted: sentQuoted }
+    );
+    assert.equal(built.message.extendedTextMessage.contextInfo.stanzaId, "RIJAL-1");
+    assert.equal(built.message.extendedTextMessage.contextInfo.participant, USER_JID);
+    assert.equal(built.message.extendedTextMessage.contextInfo.quotedMessage.conversation, "apa lo");
+
+    // 4. Relay fallback when download fails also quotes Rijal's message
+    dlFail = true;
+    const voRelayReply = {
+      ...voWithReply,
+      key: { ...voWithReply.key, id: "VO-REPLY-RELAY" }
+    };
+    await adapter.capture(voRelayReply, sock);
+    const relayRes = await adapter.reveal({
+      sock,
+      targetJid: ROOM_JID,
+      rawMessage: voRelayReply,
+      quoted: rvoCmdMsg
+    });
+    assert.equal(relayRes.method, "relay");
+    const relayCtx = sock.sent[sock.sent.length - 1].message.imageMessage.contextInfo;
+    assert.equal(relayCtx.stanzaId, "RIJAL-1");
+    assert.equal(relayCtx.participant, USER_JID);
+    assert.equal(relayCtx.quotedMessage.conversation, "apa lo");
+
+    // 5. View-once without original reply falls back to quoting .rvo
+    dlFail = false;
+    await adapter.capture(voNoReply, sock);
+    await adapter.reveal({
+      sock,
+      targetJid: ROOM_JID,
+      rawMessage: voNoReply,
+      quoted: rvoCmdMsg
+    });
+    assert.equal(sock.sent[sock.sent.length - 1].opts.quoted.key.id, "RVO-CMD-1");
   } finally {
     await flushAndStop(runtime);
     await fs.rm(tmp, { recursive: true, force: true });

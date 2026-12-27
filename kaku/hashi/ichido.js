@@ -56,6 +56,34 @@ function unwrapViewOnce(message) {
   return { inner: curr, wrappedViewOnce };
 }
 
+function extractOriginalQuote(node, fallbackRemoteJid = "") {
+  const ctx = node?.contextInfo;
+  if (!ctx?.stanzaId || !ctx?.quotedMessage) return null;
+  let quotedMsgObj;
+  try {
+    const inst =
+      ctx.quotedMessage instanceof proto.Message
+        ? ctx.quotedMessage
+        : proto.Message.fromObject(ctx.quotedMessage);
+    quotedMsgObj = proto.Message.toObject(inst, {
+      bytes: String,
+      longs: Number,
+      defaults: false
+    });
+  } catch {
+    return null;
+  }
+  return {
+    key: {
+      id: String(ctx.stanzaId),
+      remoteJid: String(ctx.remoteJid || fallbackRemoteJid || ""),
+      ...(ctx.participant ? { participant: String(ctx.participant) } : {}),
+      fromMe: false
+    },
+    message: quotedMsgObj
+  };
+}
+
 export function detectViewOnce(rawMessage) {
   const rawMsg = rawMessage?.message || null;
   const { inner, wrappedViewOnce } = unwrapViewOnce(rawMsg);
@@ -86,7 +114,8 @@ export function detectViewOnce(rawMessage) {
     caption: String(node.caption || ""),
     mimetype: String(node.mimetype || ""),
     ptt: Boolean(node.ptt),
-    seconds: Number(node.seconds) || undefined
+    seconds: Number(node.seconds) || undefined,
+    originalQuote: extractOriginalQuote(node, rawMessage?.key?.remoteJid || "")
   };
 }
 
@@ -95,6 +124,7 @@ export function stripViewOnceMessage(inner, kind) {
   if (!src || typeof src !== "object") return null;
   const cloned = { ...src };
   delete cloned.viewOnce;
+  delete cloned.contextInfo;
   return { [kind]: cloned };
 }
 
@@ -343,6 +373,7 @@ export class ViewOnceAdapter {
       seconds: detected.seconds,
       fileName,
       strippedProto,
+      originalQuote: detected.originalQuote || null,
       savedAt: Date.now()
     };
 
@@ -416,9 +447,14 @@ export class ViewOnceAdapter {
       seconds: resolvedEntry?.seconds ?? detected?.seconds
     };
 
+    const orig = resolvedEntry?.originalQuote || detected?.originalQuote || null;
+    const targetQuote = orig
+      ? { key: orig.key, message: proto.Message.fromObject(orig.message) }
+      : quoted;
+
     if (buffer) {
       const payload = buildSendPayload(kind, buffer, meta);
-      await sock.sendMessage(targetJid, payload, quoted ? { quoted } : {});
+      await sock.sendMessage(targetJid, payload, targetQuote ? { quoted: targetQuote } : {});
       return { method: "buffer", kind, bytes: buffer.length };
     }
 
@@ -433,8 +469,8 @@ export class ViewOnceAdapter {
         : null;
 
     if (relayMsg && relayMsg[kind] && typeof sock.relayMessage === "function") {
-      if (quoted) {
-        const qCtx = quoteInfo(quoted?.rawMessage || quoted);
+      if (targetQuote) {
+        const qCtx = quoteInfo(targetQuote?.rawMessage || targetQuote);
         if (qCtx) {
           relayMsg[kind].contextInfo = {
             ...(relayMsg[kind].contextInfo || {}),
