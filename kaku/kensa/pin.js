@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import pinCmd from "#waza/baitai/pinterest.js";
+import { clearSession } from "#hashi/pinterest.js";
 import { createFrame } from "#tsushin/waku.js";
 
 function makeSock() {
@@ -34,13 +35,27 @@ function makeRuntime() {
   };
 }
 
-async function runPin(jid, args) {
+async function runPin(jid, args, { quotedText = "" } = {}) {
   const sock = makeSock();
+  const cmdText = `.pin ${args.join(" ")}`.trim();
+  const message = quotedText
+    ? {
+        extendedTextMessage: {
+          text: cmdText,
+          contextInfo: {
+            stanzaId: "Q-1",
+            participant: "6280000000002@s.whatsapp.net",
+            quotedMessage: { conversation: quotedText }
+          }
+        }
+      }
+    : { conversation: cmdText };
+
   const frame = createFrame({
     rawMessage: {
       key: { id: `REQ-${Date.now()}-${Math.random()}`, remoteJid: jid, fromMe: false },
       pushName: "Johaken",
-      message: { conversation: `.pin ${args.join(" ")}` }
+      message
     },
     sock,
     runtime: makeRuntime()
@@ -67,8 +82,16 @@ function videoPin(n) {
   };
 }
 
+function homeResponse() {
+  return new Response(null, {
+    status: 200,
+    headers: { "set-cookie": "csrftoken=mockcsrf; Path=/" }
+  });
+}
+
 test("pin sends 20 photos as one WA album, skips seen photos across calls, paginates bookmarks, and resets when exhausted", async () => {
   const origFetch = globalThis.fetch;
+  clearSession();
   const page1 = Array.from({ length: 25 }, (_, i) => photoPin(i + 1));
   const page2 = Array.from({ length: 15 }, (_, i) => photoPin(i + 26));
   const jid = "120363000000000777@g.us";
@@ -78,12 +101,7 @@ test("pin sends 20 photos as one WA album, skips seen photos across calls, pagin
 
   globalThis.fetch = async (url, init = {}) => {
     const s = String(url);
-    if (s === "https://www.pinterest.com/") {
-      return new Response(null, {
-        status: 200,
-        headers: { "set-cookie": "csrftoken=mockcsrf; Path=/" }
-      });
-    }
+    if (s === "https://www.pinterest.com/") return homeResponse();
     if (s.includes("BaseSearchResource")) {
       seenHeaders.push(new Headers(init.headers));
       const qs = new URL(s).searchParams.get("data");
@@ -137,22 +155,19 @@ test("pin sends 20 photos as one WA album, skips seen photos across calls, pagin
     assert.equal(s4.sent.filter((x) => x.content?.image).length, 20);
   } finally {
     globalThis.fetch = origFetch;
+    clearSession();
   }
 });
 
 test("pin video sends video album with MEDIA_ALBUM association", async () => {
   const origFetch = globalThis.fetch;
+  clearSession();
   const jid = "120363000000000778@g.us";
 
   const seenScopes = [];
   globalThis.fetch = async (url) => {
     const s = String(url);
-    if (s === "https://www.pinterest.com/") {
-      return new Response(null, {
-        status: 200,
-        headers: { "set-cookie": "csrftoken=mockcsrf; Path=/" }
-      });
-    }
+    if (s === "https://www.pinterest.com/") return homeResponse();
     if (s.includes("BaseSearchResource")) {
       const data = JSON.parse(new URL(s).searchParams.get("data"));
       seenScopes.push(data.options.scope);
@@ -176,5 +191,312 @@ test("pin video sends video album with MEDIA_ALBUM association", async () => {
     }
   } finally {
     globalThis.fetch = origFetch;
+    clearSession();
+  }
+});
+
+test("pin URL downloads video pin via sendVideo and image pin via sendImage", async () => {
+  const origFetch = globalThis.fetch;
+  clearSession();
+  const jid = "120363000000000779@g.us";
+
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s === "https://www.pinterest.com/") return homeResponse();
+    if (s.includes("PinResource")) {
+      const data = JSON.parse(new URL(s).searchParams.get("data"));
+      if (data.options.id === "1076290011609140671") {
+        return Response.json({
+          resource_response: {
+            data: {
+              id: "1076290011609140671",
+              title: "Quick Recipe Video",
+              description: "Easy snack recipe",
+              repin_count: 12,
+              videos: {
+                seo_view_count: 574,
+                video_list: {
+                  V_720P: {
+                    url: "https://v1.pinimg.com/videos/iht/expMp4/mock_720w.mp4",
+                    width: 720,
+                    height: 1280,
+                    duration: 15000
+                  }
+                }
+              },
+              pinner: { username: "QuickiesRecipes", full_name: "Quickies" },
+              board: { name: "Social", url: "/QuickiesRecipes/social/" }
+            }
+          }
+        });
+      }
+      return Response.json({
+        resource_response: {
+          data: {
+            id: "1234567890",
+            title: "Cyberpunk Night",
+            images: {
+              orig: { url: "https://i.pinimg.com/originals/cyber.jpg", width: 1080, height: 1920 }
+            },
+            pinner: { username: "neonartist" },
+            board: { name: "Wallpapers", url: "/neonartist/wallpapers/" }
+          }
+        }
+      });
+    }
+    return new Response(Buffer.from(`media:${s}`, "utf8"), { status: 200 });
+  };
+
+  try {
+    const sVid = await runPin(jid, ["https://www.pinterest.com/pin/1076290011609140671/"]);
+    const vidMsg = sVid.sent.find((x) => x.content?.video);
+    assert.ok(vidMsg, "expected sendVideo message");
+    assert.equal(vidMsg.content.mimetype, "video/mp4");
+    assert.match(vidMsg.content.caption, /Quick Recipe Video/);
+    assert.match(vidMsg.content.caption, /@QuickiesRecipes/);
+    assert.match(vidMsg.content.caption, /574 views/);
+
+    const sImg = await runPin(jid, ["https://www.pinterest.com/pin/1234567890/"]);
+    const imgMsg = sImg.sent.find((x) => x.content?.image);
+    assert.ok(imgMsg, "expected sendImage message");
+    assert.match(imgMsg.content.caption, /Cyberpunk Night/);
+    assert.match(imgMsg.content.caption, /@neonartist/);
+  } finally {
+    globalThis.fetch = origFetch;
+    clearSession();
+  }
+});
+
+test("pin stalk and @user send avatar with followers and monthly views", async () => {
+  const origFetch = globalThis.fetch;
+  clearSession();
+  const jid = "120363000000000780@g.us";
+  const fieldSets = [];
+
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s === "https://www.pinterest.com/") return homeResponse();
+    if (s.includes("UserResource")) {
+      const data = JSON.parse(new URL(s).searchParams.get("data"));
+      fieldSets.push(data.options.field_set_key);
+      return Response.json({
+        resource_response: {
+          data: {
+            id: "424605208526455283",
+            username: "pinterest",
+            full_name: "Pinterest",
+            about: "Find your reason to go offline.",
+            follower_count: 6278075,
+            following_count: 395,
+            pin_count: 99357,
+            board_count: 178,
+            profile_reach: 10000001,
+            verified_identity: { verified: true },
+            image_xlarge_url: "https://i.pinimg.com/280x280_RS/avatar.jpg"
+          }
+        }
+      });
+    }
+    if (s.includes("BoardsResource")) {
+      return Response.json({
+        resource_response: {
+          data: [{ id: "1", name: "Official news", url: "/pinterest/official-news/", pin_count: 50 }],
+          bookmark: "-end-"
+        }
+      });
+    }
+    if (s.includes("UserPinsResource")) {
+      return Response.json({
+        resource_response: { data: [photoPin(1)], bookmark: "-end-" }
+      });
+    }
+    return new Response(Buffer.from("avatar-bytes"), { status: 200 });
+  };
+
+  try {
+    const s1 = await runPin(jid, ["stalk", "pinterest"]);
+    const msg1 = s1.sent.find((x) => x.content?.image);
+    assert.ok(msg1, "expected avatar sendImage for stalk");
+    assert.equal(fieldSets[0], "profile");
+    assert.match(msg1.content.caption, /6,278,075/);
+    assert.match(msg1.content.caption, /10,000,001\/mo/);
+    assert.match(msg1.content.caption, /Official news/);
+
+    const s2 = await runPin(jid, ["@pinterest"]);
+    const msg2 = s2.sent.find((x) => x.content?.image);
+    assert.ok(msg2, "expected avatar sendImage for @pinterest");
+    assert.match(msg2.content.caption, /@pinterest/);
+  } finally {
+    globalThis.fetch = origFetch;
+    clearSession();
+  }
+});
+
+test("pin board sends board pins as an album", async () => {
+  const origFetch = globalThis.fetch;
+  clearSession();
+  const jid = "120363000000000781@g.us";
+
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s === "https://www.pinterest.com/") return homeResponse();
+    if (s.includes("BoardResource")) {
+      return Response.json({
+        resource_response: {
+          data: {
+            id: "424605139806979476",
+            name: "Official news",
+            url: "/pinterest/official-news/",
+            description: "Pinterest official announcements",
+            pin_count: 50,
+            follower_count: 4263790,
+            section_count: 0,
+            owner: { username: "pinterest" }
+          }
+        }
+      });
+    }
+    if (s.includes("BoardFeedResource")) {
+      return Response.json({
+        resource_response: {
+          data: [
+            { id: "101", type: "pin", ...photoPin(101) },
+            { id: "102", type: "pin", ...photoPin(102) },
+            { id: "103", type: "pin", ...photoPin(103) }
+          ],
+          bookmark: "-end-"
+        }
+      });
+    }
+    return new Response(Buffer.from(`board:${s}`), { status: 200 });
+  };
+
+  try {
+    const sock = await runPin(jid, ["board", "https://www.pinterest.com/pinterest/official-news/"]);
+    const album = sock.sent.find((x) => x.content?.album);
+    const imgs = sock.sent.filter((x) => x.content?.image);
+    assert.deepEqual(album?.content?.album, { expectedImageCount: 3, expectedVideoCount: 0 });
+    assert.equal(imgs.length, 3);
+    assert.match(imgs[0].content.caption || "", /Official news/);
+  } finally {
+    globalThis.fetch = origFetch;
+    clearSession();
+  }
+});
+
+test("pin users, boards, and suggest format results via sheet fallback", async () => {
+  const origFetch = globalThis.fetch;
+  clearSession();
+  const jid = "120363000000000782@g.us";
+
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s === "https://www.pinterest.com/") return homeResponse();
+    if (s.includes("BaseSearchResource")) {
+      const data = JSON.parse(new URL(s).searchParams.get("data"));
+      if (data.options.scope === "users") {
+        return Response.json({
+          resource_response: {
+            data: {
+              results: [
+                { id: "1", type: "user", username: "animecandy", full_name: "Anime Candy" },
+                { id: "2", type: "user", username: "tipsanime", full_name: "Tips Anime" }
+              ]
+            },
+            bookmark: "-end-"
+          }
+        });
+      }
+      if (data.options.scope === "boards") {
+        return Response.json({
+          resource_response: {
+            data: {
+              results: [
+                {
+                  id: "10",
+                  type: "board",
+                  name: "Aesthetic",
+                  url: "/cici/aesthetic/",
+                  pin_count: 2568,
+                  owner: { username: "cici" }
+                }
+              ]
+            },
+            bookmark: "-end-"
+          }
+        });
+      }
+    }
+    if (s.includes("AdvancedTypeaheadResource")) {
+      return Response.json({
+        resource_response: {
+          data: {
+            items: [
+              { query: "anime drawing", label: "anime drawing", url: "/search/pins/?q=anime+drawing" },
+              { query: "anime sketch", label: "anime sketch", url: "/search/pins/?q=anime+sketch" }
+            ]
+          }
+        }
+      });
+    }
+    return new Response(null, { status: 404 });
+  };
+
+  try {
+    const su = await runPin(jid, ["users", "anime"]);
+    const utext = su.sent.find((x) => x.content?.text)?.content?.text || "";
+    assert.match(utext, /@animecandy/);
+    assert.match(utext, /Anime Candy/);
+
+    const sb = await runPin(jid, ["boards", "aesthetic"]);
+    const btext = sb.sent.find((x) => x.content?.text)?.content?.text || "";
+    assert.match(btext, /Aesthetic/);
+    assert.match(btext, /@cici/);
+
+    const sg = await runPin(jid, ["suggest", "anime"]);
+    const gtext = sg.sent.find((x) => x.content?.text)?.content?.text || "";
+    assert.match(gtext, /anime drawing/);
+    assert.match(gtext, /anime sketch/);
+  } finally {
+    globalThis.fetch = origFetch;
+    clearSession();
+  }
+});
+
+test("pin resolves quoted pin.it redirect URL and downloads the pin", async () => {
+  const origFetch = globalThis.fetch;
+  clearSession();
+  const jid = "120363000000000783@g.us";
+
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s === "https://www.pinterest.com/") return homeResponse();
+    if (s === "https://pin.it/abc123") {
+      const res = new Response(null, { status: 200 });
+      Object.defineProperty(res, "url", { value: "https://www.pinterest.com/pin/1234567890/" });
+      return res;
+    }
+    if (s.includes("PinResource")) {
+      return Response.json({
+        resource_response: {
+          data: {
+            id: "1234567890",
+            title: "Short Link Pin",
+            images: { orig: { url: "https://i.pinimg.com/originals/short.jpg" } }
+          }
+        }
+      });
+    }
+    return new Response(Buffer.from("short-img-bytes"), { status: 200 });
+  };
+
+  try {
+    const sock = await runPin(jid, [], { quotedText: "Check this out https://pin.it/abc123!" });
+    const img = sock.sent.find((x) => x.content?.image);
+    assert.ok(img, "expected downloaded image from quoted pin.it link");
+    assert.match(img.content.caption, /Short Link Pin/);
+  } finally {
+    globalThis.fetch = origFetch;
+    clearSession();
   }
 });

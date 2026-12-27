@@ -1,130 +1,36 @@
-import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import fs from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
+import { tone } from "#hyomen/hibiki.js";
+import {
+  isPinterestUrl,
+  findPinterestUrl,
+  resolvePinterestUrl,
+  searchPage,
+  searchUsers,
+  searchBoards,
+  searchSuggestions,
+  getPin,
+  stalkUser,
+  getUserPins,
+  getBoard,
+  downloadPinterestMedia,
+  formatCount
+} from "#hashi/pinterest.js";
 
-const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-const HEADERS = { "User-Agent": UA, Referer: "https://www.pinterest.com/" };
 const TARGET_PHOTOS = 20;
 const TARGET_VIDEOS = 3;
+const ALBUM_LIMIT = 10;
 const MAX_CACHE_KEYS = 40;
 const DL_CONCURRENCY = 5;
-const SESSION_TTL_MS = 15 * 60 * 1000;
+const NUMERIC_ID_RE = /^\d{6,24}$/;
+const PHOTO_PREFIXES = new Set(["foto", "img", "image", "-i", "mix", "all"]);
+const VIDEO_PREFIXES = new Set(["video", "vid", "-v"]);
+const STALK_PREFIXES = new Set(["stalk", "user", "profile"]);
+
 const history = new Map();
-let session = null;
 
-const pickVideo = (pin) => {
-  const list = pin?.videos?.video_list || pin?.story_pin_data?.pages?.[0]?.blocks?.[0]?.video?.video_list;
-  if (!list || typeof list !== "object") return "";
-  const hit = Object.values(list)
-    .filter((v) => typeof v?.url === "string" && /\.(?:mp4|m3u8)(?:$|\?)/i.test(v.url))
-    .sort((a, b) => {
-      const mp4Diff = Number(/\.mp4(?:$|\?)/i.test(b.url)) - Number(/\.mp4(?:$|\?)/i.test(a.url));
-      return mp4Diff || (b.width || 0) - (a.width || 0);
-    })[0];
-  return hit?.url || "";
-};
-
-const pickImage = (pin) =>
-  pin?.images?.orig?.url ||
-  Object.values(pin?.images || {})
-    .filter((i) => typeof i?.url === "string")
-    .sort((a, b) => (b.width || 0) - (a.width || 0))[0]?.url ||
-  pin?.image_large_url ||
-  "";
-
-function readCookies(res) {
-  const raw = res.headers.getSetCookie?.() || [res.headers.get("set-cookie")].filter(Boolean);
-  const cookie = raw.map((c) => c.split(";")[0]).filter(Boolean).join("; ");
-  const csrf = raw.map((c) => c.match(/csrftoken=([^;]+)/)?.[1]).find(Boolean) || "";
-  return { cookie, csrf };
-}
-
-async function getSession(force = false) {
-  if (!force && session && Date.now() - session.at < SESSION_TTL_MS) return session;
-  let res = await fetch("https://www.pinterest.com/", {
-    method: "HEAD",
-    headers: { "User-Agent": UA },
-    signal: AbortSignal.timeout(10_000)
-  });
-  let parsed = readCookies(res);
-  if (!parsed.csrf) {
-    res = await fetch("https://www.pinterest.com/", {
-      headers: { "User-Agent": UA },
-      signal: AbortSignal.timeout(10_000)
-    });
-    parsed = readCookies(res);
-    await res.body?.cancel?.().catch(() => {});
-  }
-  session = { ...parsed, at: Date.now() };
-  return session;
-}
-
-async function fetchPage(query, { scope = "pins", bookmark = "" } = {}, retried = false) {
-  const sess = await getSession(retried);
-  const sourceUrl = `/search/${scope}/?q=${encodeURIComponent(query)}&rs=typed`;
-  const data = JSON.stringify({
-    options: { query, scope, page_size: 25, bookmarks: bookmark ? [bookmark] : [] },
-    context: {}
-  });
-  const qs = new URLSearchParams({ source_url: sourceUrl, data });
-  const res = await fetch(`https://www.pinterest.com/resource/BaseSearchResource/get/?${qs}`, {
-    headers: {
-      "User-Agent": UA,
-      Accept: "application/json, text/javascript, */*; q=0.01",
-      "X-Requested-With": "XMLHttpRequest",
-      "X-Pinterest-AppState": "active",
-      "X-Pinterest-PWS-Handler": "www/search/[scope].js",
-      "X-Pinterest-Source-Url": sourceUrl,
-      ...(sess.csrf ? { "X-CSRFToken": sess.csrf } : {}),
-      ...(sess.cookie ? { Cookie: sess.cookie } : {}),
-      Referer: `https://www.pinterest.com${sourceUrl}`
-    },
-    signal: AbortSignal.timeout(12_000)
-  });
-
-  if (res.status === 403 && !retried) {
-    session = null;
-    return fetchPage(query, { scope, bookmark }, true);
-  }
-  if (!res.ok) throw new Error(`HTTP ${res.status} from Pinterest`);
-
-  const json = await res.json().catch(() => null);
-  const results = json?.resource_response?.data?.results;
-  const bm = json?.resource_response?.bookmark;
-  return {
-    results: Array.isArray(results) ? results : [],
-    bookmark: bm && bm !== "-end-" ? String(bm) : ""
-  };
-}
-
-async function remuxHlsToMp4(url) {
-  const tmp = path.join(os.tmpdir(), `yzk-pin-${randomUUID()}.mp4`);
-  try {
-    await new Promise((resolve, reject) => {
-      execFile(
-        "ffmpeg",
-        ["-y", "-loglevel", "error", "-i", url, "-c", "copy", "-movflags", "+faststart", "-fs", "24M", tmp],
-        { timeout: 25_000 },
-        (err) => (err ? reject(err) : resolve())
-      );
-    });
-    const buffer = await fs.readFile(tmp);
-    return buffer.length ? buffer : null;
-  } catch {
-    return null;
-  } finally {
-    await fs.rm(tmp, { force: true }).catch(() => {});
-  }
-}
-
-async function downloadOne(url) {
-  if (/\.m3u8(?:$|\?)/i.test(url)) return remuxHlsToMp4(url);
-  const res = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(12_000) }).catch(() => null);
-  if (!res?.ok) return null;
-  const buffer = Buffer.from(await res.arrayBuffer());
-  return buffer.length ? buffer : null;
+function trimText(value, max = 300) {
+  const s = String(value || "").replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  return s.length > max ? `${s.slice(0, max - 3)}...` : s;
 }
 
 function getState(key) {
@@ -137,6 +43,24 @@ function getState(key) {
   return state;
 }
 
+async function mapConcurrent(list, limit, fn) {
+  const out = new Array(list.length);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < list.length) {
+      const idx = cursor++;
+      out[idx] = await fn(list[idx], idx);
+    }
+  };
+  const count = Math.max(1, Math.min(limit, list.length));
+  await Promise.all(Array.from({ length: count }, worker));
+  return out;
+}
+
+function pinVideoUrl(pin) {
+  return pin?.video?.mp4Url || pin?.video?.url || pin?.video?.hlsUrl || "";
+}
+
 async function collectMedia(state, query, isVideo, need) {
   const media = [];
   const scope = isVideo ? "videos" : "pins";
@@ -146,21 +70,26 @@ async function collectMedia(state, query, isVideo, need) {
   while (media.length < need) {
     while (state.queue.length < need - media.length && !state.exhausted && fetches < 3) {
       fetches++;
-      const page = await fetchPage(query, { scope, bookmark: state.bookmark });
+      const page = await searchPage(query, {
+        scope,
+        bookmark: state.bookmark || null,
+        pageSize: 25,
+        resolveMp4: isVideo
+      });
       for (const pin of page.results) {
-        const url = isVideo ? pickVideo(pin) : pickImage(pin);
+        const url = isVideo ? pinVideoUrl(pin) : pin?.image || "";
         if (url && !state.seen.has(url) && !state.queue.includes(url)) {
           state.queue.push(url);
         }
       }
-      state.bookmark = page.bookmark;
+      state.bookmark = page.bookmark || "";
       if (!page.bookmark) state.exhausted = true;
     }
 
     if (!state.queue.length) break;
     const chunk = state.queue.splice(0, Math.min(concurrency, need - media.length));
     for (const url of chunk) state.seen.add(url);
-    const bufs = await Promise.all(chunk.map(downloadOne));
+    const bufs = await Promise.all(chunk.map((url) => downloadPinterestMedia(url)));
     for (const buf of bufs) {
       if (buf && media.length < need) media.push(buf);
     }
@@ -168,41 +97,456 @@ async function collectMedia(state, query, isVideo, need) {
   return media;
 }
 
-const yuzuken = async (frame) => {
-  const p = frame.prefix || ".";
-  const first = String(frame.args[0] || "").toLowerCase();
-  const isVideo = first === "video" || first === "vid" || first === "-v";
-  const stripFirst = isVideo || first === "foto" || first === "img" || first === "image" || first === "-i" || first === "mix" || first === "all";
-  const query = (stripFirst ? frame.args.slice(1) : frame.args).join(" ").trim();
-  if (!query) return frame.note(`Usage: ${p}pin <query> · ${p}pin video <query>`);
+async function downloadPinEntries(pins, limit = ALBUM_LIMIT) {
+  const candidates = (Array.isArray(pins) ? pins : [])
+    .slice(0, limit)
+    .map((pin) => {
+      const videoUrl = pinVideoUrl(pin);
+      if (videoUrl) return { type: "video", url: videoUrl, fallbackUrl: pin?.video?.hlsUrl || "" };
+      if (pin?.image) return { type: "image", url: pin.image, fallbackUrl: "" };
+      return null;
+    })
+    .filter(Boolean);
 
+  const fetched = await mapConcurrent(candidates, DL_CONCURRENCY, async (entry) => {
+    let buf = await downloadPinterestMedia(entry.url);
+    if (!buf && entry.fallbackUrl && entry.fallbackUrl !== entry.url) {
+      buf = await downloadPinterestMedia(entry.fallbackUrl);
+    }
+    return buf ? { type: entry.type, buf } : null;
+  });
+
+  return fetched.filter(Boolean);
+}
+
+function formatPinCaption(pin) {
+  const title = typeof pin.title === "string" ? trimText(pin.title, 120) : "";
+  const statsParts = [];
+  if (pin.stats?.saves != null) statsParts.push(`${formatCount(pin.stats.saves)} saves`);
+  if (pin.stats?.views != null) statsParts.push(`${formatCount(pin.stats.views)} views`);
+  if (pin.stats?.reactions != null) statsParts.push(`${formatCount(pin.stats.reactions)} reactions`);
+
+  const rows = [
+    ...(title ? [["Title", title]] : []),
+    ...(pin.pinner?.username ? [["Author", `@${pin.pinner.username}`]] : []),
+    ...(pin.board?.name ? [["Board", pin.board.name]] : []),
+    ...(statsParts.length ? [["Stats", statsParts.join(" · ")]] : []),
+    ...(pin.url ? [["URL", pin.url]] : [])
+  ];
+
+  const lines = rows.length ? [tone.pairs(rows, 8)] : [`Pinterest · ${pin.id}`];
+  const desc = trimText(pin.description, 400);
+  if (desc && desc !== title) lines.push("", desc);
+  return lines.join("\n");
+}
+
+function collectMultiMediaEntries(pin) {
+  const entries = [];
+  const seen = new Set();
+  const push = (type, url, fallbackUrl = "") => {
+    if (!url || seen.has(url)) return;
+    seen.add(url);
+    entries.push({ type, url, fallbackUrl });
+  };
+
+  if (Array.isArray(pin.carousel) && pin.carousel.length > 0) {
+    for (const slot of pin.carousel) {
+      if (slot?.image) push("image", slot.image);
+    }
+  } else if (Array.isArray(pin.storyPages) && pin.storyPages.length > 0) {
+    for (const pg of pin.storyPages) {
+      if (pg?.video) {
+        push("video", pg.video.mp4Url || pg.video.url || pg.video.hlsUrl, pg.video.hlsUrl || "");
+      } else if (pg?.image) {
+        push("image", pg.image);
+      }
+    }
+  }
+
+  return entries.slice(0, ALBUM_LIMIT);
+}
+
+async function handleSearchAlbum(frame, query, isVideo) {
   const mode = isVideo ? "video" : "photo";
   const key = `${frame.jid}:${mode}:${query.toLowerCase()}`;
   const state = getState(key);
 
   await frame.react("🔍").catch(() => {});
-  try {
-    const buffers = await collectMedia(state, query, isVideo, isVideo ? TARGET_VIDEOS : TARGET_PHOTOS);
-    if (!buffers.length) {
-      await frame.react("❌").catch(() => {});
-      if (state.seen.size > 0) {
-        history.delete(key);
-        return frame.note(`No more new results for "${query}". Run again to start over.`);
-      }
-      return frame.note(`No results found for "${query}".`);
+  const buffers = await collectMedia(state, query, isVideo, isVideo ? TARGET_VIDEOS : TARGET_PHOTOS);
+  if (!buffers.length) {
+    await frame.react("❌").catch(() => {});
+    if (state.seen.size > 0) {
+      history.delete(key);
+      return frame.note(`No more new results for "${query}". Run again to start over.`);
     }
+    return frame.note(`No results found for "${query}".`);
+  }
 
-    const caption = `Pinterest · ${query} (${buffers.length})`;
-    const items = buffers.map((buf, i) => ({
-      [isVideo ? "video" : "image"]: buf,
-      mimetype: isVideo ? "video/mp4" : "image/jpeg",
-      ...(i === 0 ? { caption } : {})
+  const caption = `Pinterest · ${query} (${buffers.length})`;
+  const items = buffers.map((buf, i) => ({
+    [isVideo ? "video" : "image"]: buf,
+    mimetype: isVideo ? "video/mp4" : "image/jpeg",
+    ...(i === 0 ? { caption } : {})
+  }));
+  await frame.sendAlbum(items);
+  await frame.react("✅").catch(() => {});
+}
+
+async function handlePin(frame, target) {
+  await frame.react("⏳").catch(() => {});
+  const pin = await getPin(target, { resolveMp4: true });
+  const caption = formatPinCaption(pin);
+
+  if (pin.video) {
+    const primaryUrl = pinVideoUrl(pin);
+    let buf = await downloadPinterestMedia(primaryUrl);
+    if (!buf && pin.video.hlsUrl && pin.video.hlsUrl !== primaryUrl) {
+      buf = await downloadPinterestMedia(pin.video.hlsUrl);
+    }
+    if (!buf) throw new Error("Failed to download Pinterest video.");
+    await frame.sendVideo(buf, caption, { mimetype: "video/mp4" });
+    await frame.react("✅").catch(() => {});
+    return;
+  }
+
+  const multi = collectMultiMediaEntries(pin);
+  if (multi.length >= 2) {
+    const fetched = await mapConcurrent(multi, DL_CONCURRENCY, async (entry) => {
+      let buf = await downloadPinterestMedia(entry.url);
+      if (!buf && entry.fallbackUrl && entry.fallbackUrl !== entry.url) {
+        buf = await downloadPinterestMedia(entry.fallbackUrl);
+      }
+      return buf ? { type: entry.type, buf } : null;
+    });
+    const ok = fetched.filter(Boolean);
+    if (!ok.length) throw new Error("Failed to download pin media.");
+    const items = ok.map((entry, idx) => ({
+      [entry.type]: entry.buf,
+      mimetype: entry.type === "video" ? "video/mp4" : "image/jpeg",
+      ...(idx === 0 ? { caption } : {})
     }));
     await frame.sendAlbum(items);
     await frame.react("✅").catch(() => {});
+    return;
+  }
+
+  if (!pin.image) throw new Error("No downloadable media found on this pin.");
+  const buf = await downloadPinterestMedia(pin.image);
+  if (!buf) throw new Error("Failed to download Pinterest image.");
+  await frame.sendImage(buf, caption);
+  await frame.react("✅").catch(() => {});
+}
+
+function buildStalkSummary(profile) {
+  const displayName = profile.fullName || profile.username;
+  const nameLine = profile.isVerified ? `${displayName} ✓` : displayName;
+  const stats = profile.stats || {};
+
+  const pinParts = [];
+  if (stats.videoPins > 0) pinParts.push(`${formatCount(stats.videoPins)} video`);
+  if (stats.storyPins > 0) pinParts.push(`${formatCount(stats.storyPins)} story`);
+  const pinsValue =
+    stats.pins != null
+      ? `${formatCount(stats.pins)}${pinParts.length ? ` (${pinParts.join(", ")})` : ""}`
+      : null;
+
+  const website = profile.websiteUrl || profile.domainUrl || "";
+  const bio = trimText(profile.about, 240);
+
+  const rows = [
+    ["Name", nameLine],
+    ...(profile.username ? [["Username", `@${profile.username}`]] : []),
+    ...(bio ? [["Bio", bio]] : []),
+    ...(stats.followers != null ? [["Followers", formatCount(stats.followers)]] : []),
+    ...(stats.following != null ? [["Following", formatCount(stats.following)]] : []),
+    ...(stats.monthlyViews != null ? [["Views", `${formatCount(stats.monthlyViews)}/mo`]] : []),
+    ...(pinsValue ? [["Pins", pinsValue]] : []),
+    ...(stats.boards != null ? [["Boards", formatCount(stats.boards)]] : []),
+    ...(website ? [["Website", website]] : []),
+    ...(profile.createdAt ? [["Joined", profile.createdAt]] : []),
+    ...(profile.lastPinSaveTime ? [["Last Save", profile.lastPinSaveTime]] : []),
+    ...(profile.url ? [["URL", profile.url]] : [])
+  ];
+
+  const lines = [tone.pairs(rows, 10)];
+  const topBoards = Array.isArray(profile.boards) ? profile.boards.slice(0, 5) : [];
+  if (topBoards.length) {
+    lines.push(
+      "",
+      "Top Boards",
+      ...topBoards.map(
+        (b) => `• ${b.name || "Untitled"}${b.pinCount != null ? ` (${formatCount(b.pinCount)} pins)` : ""}`
+      )
+    );
+  }
+  return lines.join("\n");
+}
+
+async function handleStalk(frame, target) {
+  await frame.react("🔍").catch(() => {});
+  const profile = await stalkUser(target, { pinsLimit: 5, boardsLimit: 5 });
+  const summary = buildStalkSummary(profile);
+  const avatarBuf = profile.avatar ? await downloadPinterestMedia(profile.avatar) : null;
+
+  if (avatarBuf) {
+    await frame.sendImage(avatarBuf, summary);
+  } else {
+    const p = frame.prefix || ".";
+    const sheet = frame
+      .sheet()
+      .title("Pinterest · User")
+      .body(`@${profile.username || target}`)
+      .footer(summary);
+    if (profile.url) sheet.urlButton("Open Profile", profile.url);
+    if (profile.username) sheet.replyButton("Recent Pins", `${p}pin userpins ${profile.username}`);
+    await sheet.send(summary);
+  }
+  await frame.react("✅").catch(() => {});
+}
+
+async function handleUserPins(frame, target, type = "saved") {
+  await frame.react("🔍").catch(() => {});
+  const data = await getUserPins(target, { type, limit: ALBUM_LIMIT, resolveMp4: true });
+  const media = await downloadPinEntries(data.results, ALBUM_LIMIT);
+  if (!media.length) {
+    await frame.react("❌").catch(() => {});
+    return frame.note(`No downloadable ${data.type} pins found for @${data.username}.`);
+  }
+
+  const caption = `Pinterest · @${data.username} (${media.length})`;
+  const items = media.map((entry, idx) => ({
+    [entry.type]: entry.buf,
+    mimetype: entry.type === "video" ? "video/mp4" : "image/jpeg",
+    ...(idx === 0 ? { caption } : {})
+  }));
+  await frame.sendAlbum(items);
+  await frame.react("✅").catch(() => {});
+}
+
+async function handleBoard(frame, target, maybeSlug) {
+  await frame.react("🔍").catch(() => {});
+  const board =
+    typeof maybeSlug === "string"
+      ? await getBoard(target, maybeSlug, { limit: ALBUM_LIMIT, resolveMp4: true })
+      : await getBoard(target, { limit: ALBUM_LIMIT, resolveMp4: true });
+
+  const desc = trimText(board.description, 240);
+  const rows = [
+    ...(board.name ? [["Board", board.name]] : []),
+    ...(board.owner?.username ? [["Owner", `@${board.owner.username}`]] : []),
+    ...(board.pinCount != null ? [["Pins", formatCount(board.pinCount)]] : []),
+    ...(board.followerCount != null ? [["Followers", formatCount(board.followerCount)]] : []),
+    ...(board.url ? [["URL", board.url]] : [])
+  ];
+  const caption = [tone.pairs(rows, 10), ...(desc ? ["", desc] : [])].join("\n");
+
+  const media = await downloadPinEntries(board.pins, ALBUM_LIMIT);
+  if (media.length) {
+    const items = media.map((entry, idx) => ({
+      [entry.type]: entry.buf,
+      mimetype: entry.type === "video" ? "video/mp4" : "image/jpeg",
+      ...(idx === 0 ? { caption } : {})
+    }));
+    await frame.sendAlbum(items);
+  } else {
+    const sheet = frame
+      .sheet()
+      .title("Pinterest · Board")
+      .body(board.name || "Board")
+      .footer(caption);
+    if (board.url) sheet.urlButton("Open Board", board.url);
+    await sheet.send(caption);
+  }
+  await frame.react("✅").catch(() => {});
+}
+
+async function handleSearchUsers(frame, query) {
+  await frame.react("🔍").catch(() => {});
+  const data = await searchUsers(query, { limit: 10 });
+  if (!data.results.length) {
+    await frame.react("❌").catch(() => {});
+    return frame.note(`No Pinterest users found for "${query}".`);
+  }
+
+  const lines = data.results.map(
+    (u, i) => `${i + 1}. @${u.username || "unknown"}${u.fullName ? ` — ${u.fullName}` : ""}`
+  );
+  const body = lines.join("\n");
+  const p = frame.prefix || ".";
+  const sheet = frame
+    .sheet()
+    .title("Pinterest · Users")
+    .body(`"${query}" · ${data.results.length} results`)
+    .footer(body);
+
+  data.results.slice(0, 3).forEach((u) => {
+    if (u.username) {
+      sheet.replyButton(`Stalk @${u.username}`.slice(0, 40), `${p}pin stalk ${u.username}`);
+    }
+  });
+  await sheet.send(`Pinterest · Users ("${query}")\n\n${body}`);
+  await frame.react("✅").catch(() => {});
+}
+
+async function handleSearchBoards(frame, query) {
+  await frame.react("🔍").catch(() => {});
+  const data = await searchBoards(query, { limit: 10 });
+  if (!data.results.length) {
+    await frame.react("❌").catch(() => {});
+    return frame.note(`No Pinterest boards found for "${query}".`);
+  }
+
+  const lines = data.results.map((b, i) => {
+    const meta = [
+      b.owner?.username ? `@${b.owner.username}` : "",
+      b.pinCount != null ? `${formatCount(b.pinCount)} pins` : ""
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    return `${i + 1}. ${b.name || "Untitled"}${meta ? ` (${meta})` : ""}`;
+  });
+  const body = lines.join("\n");
+  const p = frame.prefix || ".";
+  const sheet = frame
+    .sheet()
+    .title("Pinterest · Boards")
+    .body(`"${query}" · ${data.results.length} results`)
+    .footer(body);
+
+  data.results.slice(0, 3).forEach((b) => {
+    if (b.url) {
+      sheet.replyButton(`Open ${b.name || "Board"}`.slice(0, 40), `${p}pin board ${b.url}`);
+    }
+  });
+  await sheet.send(`Pinterest · Boards ("${query}")\n\n${body}`);
+  await frame.react("✅").catch(() => {});
+}
+
+async function handleSuggest(frame, term) {
+  await frame.react("🔍").catch(() => {});
+  const data = await searchSuggestions(term);
+  if (!data.suggestions.length) {
+    await frame.react("❌").catch(() => {});
+    return frame.note(`No suggestions found for "${term}".`);
+  }
+
+  const lines = data.suggestions.map((s, i) => `${i + 1}. ${s.query || s.label}`);
+  const body = lines.join("\n");
+  const p = frame.prefix || ".";
+  const sheet = frame
+    .sheet()
+    .title("Pinterest · Suggestions")
+    .body(`"${term}" · ${data.suggestions.length} suggestions`)
+    .footer(body);
+
+  data.suggestions.slice(0, 3).forEach((s) => {
+    const q = s.query || s.label;
+    if (q) sheet.replyButton(q.slice(0, 40), `${p}pin ${q}`);
+  });
+  await sheet.send(`Pinterest · Suggestions ("${term}")\n\n${body}`);
+  await frame.react("✅").catch(() => {});
+}
+
+async function handleResolvedTarget(frame, target) {
+  if (NUMERIC_ID_RE.test(target)) {
+    return handlePin(frame, target);
+  }
+  const resolved = await resolvePinterestUrl(target);
+  if (!resolved) {
+    throw new Error(`Unsupported Pinterest URL: ${target}`);
+  }
+  if (resolved.type === "pin") return handlePin(frame, resolved.id);
+  if (resolved.type === "board") return handleBoard(frame, resolved.url);
+  if (resolved.type === "user") return handleStalk(frame, resolved.username);
+  if (resolved.type === "search") {
+    if (!resolved.query) return frame.note("Search URL is missing a query parameter.");
+    if (resolved.scope === "videos") return handleSearchAlbum(frame, resolved.query, true);
+    if (resolved.scope === "boards") return handleSearchBoards(frame, resolved.query);
+    if (resolved.scope === "users") return handleSearchUsers(frame, resolved.query);
+    return handleSearchAlbum(frame, resolved.query, false);
+  }
+  throw new Error(`Unsupported Pinterest URL: ${target}`);
+}
+
+const yuzuken = async (frame) => {
+  const p = frame.prefix || ".";
+  const args = frame.args.map((a) => String(a || "").trim()).filter(Boolean);
+  const firstRaw = args[0] || "";
+  const first = firstRaw.toLowerCase();
+
+  try {
+    if (!args.length) {
+      const quotedUrl = findPinterestUrl(frame.quoted?.text);
+      if (quotedUrl) return await handleResolvedTarget(frame, quotedUrl);
+      return frame.note(
+        `Usage: ${p}pin <query | url | @user> · ${p}pin video <query> · ${p}pin stalk <user> · ${p}pin board <url>`
+      );
+    }
+
+    if (first === "dl") {
+      const target = args[1] || findPinterestUrl(frame.quoted?.text);
+      if (!target) return frame.note(`Usage: ${p}pin dl <url | pin-id>`);
+      return await handleResolvedTarget(frame, target);
+    }
+
+    if (STALK_PREFIXES.has(first)) {
+      const target = args.slice(1).join(" ").trim();
+      if (!target) return frame.note(`Usage: ${p}pin stalk <username | profile-url>`);
+      return await handleStalk(frame, target);
+    }
+
+    if (firstRaw.startsWith("@") && firstRaw.length > 1 && args.length === 1) {
+      return await handleStalk(frame, firstRaw);
+    }
+
+    if (first === "userpins" || first === "upins") {
+      const target = args[1] || "";
+      if (!target) return frame.note(`Usage: ${p}pin userpins <username | url> [created|saved]`);
+      const mode = String(args[2] || "").toLowerCase() === "created" ? "created" : "saved";
+      return await handleUserPins(frame, target, mode);
+    }
+
+    if (first === "board") {
+      if (!args[1]) return frame.note(`Usage: ${p}pin board <board-url> | <username> <slug>`);
+      if (args[2] && !isPinterestUrl(args[1])) {
+        return await handleBoard(frame, args[1], args[2]);
+      }
+      return await handleBoard(frame, args[1]);
+    }
+
+    if (first === "users") {
+      const query = args.slice(1).join(" ").trim();
+      if (!query) return frame.note(`Usage: ${p}pin users <query>`);
+      return await handleSearchUsers(frame, query);
+    }
+
+    if (first === "boards") {
+      const query = args.slice(1).join(" ").trim();
+      if (!query) return frame.note(`Usage: ${p}pin boards <query>`);
+      return await handleSearchBoards(frame, query);
+    }
+
+    if (first === "suggest" || first === "ac") {
+      const term = args.slice(1).join(" ").trim();
+      if (!term) return frame.note(`Usage: ${p}pin suggest <term>`);
+      return await handleSuggest(frame, term);
+    }
+
+    if (isPinterestUrl(firstRaw) || (NUMERIC_ID_RE.test(firstRaw) && args.length === 1)) {
+      return await handleResolvedTarget(frame, firstRaw);
+    }
+
+    const isVideo = VIDEO_PREFIXES.has(first);
+    const stripFirst = isVideo || PHOTO_PREFIXES.has(first);
+    const query = (stripFirst ? args.slice(1) : args).join(" ").trim();
+    if (!query) {
+      return frame.note(`Usage: ${p}pin <query> · ${p}pin video <query>`);
+    }
+
+    return await handleSearchAlbum(frame, query, isVideo);
   } catch (err) {
     await frame.react("❌").catch(() => {});
-    return frame.err(`Pinterest search failed: ${err?.message || err}`);
+    return frame.err(`Pinterest failed: ${err?.message || err}`);
   }
 };
 
@@ -211,14 +555,30 @@ yuzuken.meta = {
   id: "media.pin",
   name: "Pinterest",
   cmd: ["pin"],
-  desc: "Send 20 HD Pinterest photos as an album without repeating previous results",
+  desc: "Search HD Pinterest photos/videos, download pin links (pin.it), stalk users, inspect boards, and search users/boards/suggestions",
   category: "downloader",
-  usage: "{p}pin [video] <query>",
+  usage: "{p}pin [video|stalk|userpins|board|users|boards|suggest] <query | url | @user>",
   guide: [
     ["{p}pin <query>", "Send 20 HD photos as one album (repeat same query for the next 20)"],
-    ["{p}pin video <query>", "Send up to 3 Pinterest videos as an album"]
+    ["{p}pin video <query>", "Send up to 3 Pinterest videos (direct MP4) as an album"],
+    ["{p}pin <url | pin-id>", "Download a pin image, video, carousel, or resolve pin.it links (also works on reply)"],
+    ["{p}pin stalk <user | url>", "Show user profile stats, monthly views, avatar, and top boards (or {p}pin @user)"],
+    ["{p}pin userpins <user> [created]", "Send up to 10 saved or created pins from a user as an album"],
+    ["{p}pin board <url>", "Inspect a board and send up to 10 pins as an album"],
+    ["{p}pin users <query>", "Search Pinterest users with quick-reply stalk buttons"],
+    ["{p}pin boards <query>", "Search Pinterest boards with quick-reply open buttons"],
+    ["{p}pin suggest <term>", "Show Pinterest search autocomplete suggestions"]
   ],
-  examples: ["{p}pin minimal wallpaper", "{p}pin video anime edit"]
+  examples: [
+    "{p}pin minimal wallpaper",
+    "{p}pin video anime edit",
+    "{p}pin https://pin.it/example",
+    "{p}pin @pinterest",
+    "{p}pin board https://www.pinterest.com/pinterest/official-news/",
+    "{p}pin users anime",
+    "{p}pin boards aesthetic",
+    "{p}pin suggest anime"
+  ]
 };
 yuzuken.policy = { cooldownMs: 3000 };
 
