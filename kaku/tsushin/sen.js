@@ -63,29 +63,53 @@ export function attachSocketWrappers(sock, { store = null, caches = null } = {})
   return sock;
 }
 
+export function resolveBrowserIdentity({ registered = false, mode = "auto", fallbackWeb = false } = {}) {
+  const normalized = String(mode || "auto").trim().toLowerCase();
+  if (fallbackWeb || normalized === "chrome" || normalized === "web") {
+    return { browser: Browsers.windows("Chrome"), isAndroid: false };
+  }
+  if (normalized === "android" || (normalized === "auto" && registered)) {
+    return { browser: Browsers.android("Mobile"), isAndroid: true };
+  }
+  return { browser: Browsers.windows("Chrome"), isAndroid: false };
+}
+
 export class WaClient {
   #dirs;
   #config;
   #caches;
   #store;
   #log;
+  #socketFactory;
   #sock = null;
   #auth = null;
   #attempts = 0;
   #pairingSent = false;
   #closing = false;
   #listener = null;
+  #fallbackWeb = false;
+  #activeAndroid = false;
+  #openedOnce = false;
 
-  constructor({ dirs, config, caches, store = null, log }) {
+  constructor({ dirs, config, caches, store = null, log, socketFactory = makeWASocket }) {
     this.#dirs = dirs;
     this.#config = config;
     this.#caches = caches;
     this.#store = store;
     this.#log = log;
+    this.#socketFactory = socketFactory;
   }
 
   getSocket() {
     return this.#sock;
+  }
+
+  isAndroid() {
+    return this.#activeAndroid;
+  }
+
+  getBrowserMode() {
+    return this.#activeAndroid ? "Android" : "Web";
   }
 
   onEvents(fn) {
@@ -119,6 +143,15 @@ export class WaClient {
     await fs.mkdir(this.#dirs.auth, { recursive: true });
     this.#auth = await useMultiFileAuthState(this.#dirs.auth);
 
+    const registered = Boolean(this.#auth?.state?.creds?.registered);
+    const { browser, isAndroid } = resolveBrowserIdentity({
+      registered,
+      mode: this.#config.waBrowser || "auto",
+      fallbackWeb: this.#fallbackWeb
+    });
+    this.#activeAndroid = isAndroid;
+    this.#openedOnce = false;
+
     let version;
     try {
       const latest = await fetchLatestWaWebVersion({});
@@ -128,9 +161,9 @@ export class WaClient {
     }
 
     let ref = null;
-    const sock = makeWASocket({
+    const sock = this.#socketFactory({
       version,
-      browser: Browsers.windows("Chrome"),
+      browser,
       auth: this.#auth.state,
       logger: createWaLogger(this.#config.waLogLevel),
       cachedGroupMetadata: (jid) => this.#roomMeta(jid, ref),
@@ -215,8 +248,11 @@ export class WaClient {
     if (connection === "open") {
       this.#attempts = 0;
       this.#pairingSent = false;
+      this.#openedOnce = true;
       await fs.rm(this.#dirs.pairingFile, { force: true }).catch(() => {});
-      this.#log.ok(`online as ${sock?.user?.name || this.#config.botName} (${sock?.user?.id || "unknown"})`);
+      this.#log.ok(
+        `online as ${sock?.user?.name || this.#config.botName} (${sock?.user?.id || "unknown"}) · ${this.#activeAndroid ? "Android" : "Web"}`
+      );
       return "open";
     }
 
@@ -238,6 +274,23 @@ export class WaClient {
         await delay(500);
         if (!this.#closing) await this.connect();
         return "restarting";
+      }
+
+      if (
+        this.#activeAndroid &&
+        !this.#openedOnce &&
+        !this.#fallbackWeb &&
+        loggedOut &&
+        !isUnregistered
+      ) {
+        this.#log.warn(
+          `android login rejected (${code}: ${msg}) · falling back to Chrome without clearing auth`
+        );
+        this.#fallbackWeb = true;
+        this.#attempts = 0;
+        await delay(1000);
+        if (!this.#closing) await this.connect();
+        return "fallback";
       }
 
       if (loggedOut || isUnregistered) {

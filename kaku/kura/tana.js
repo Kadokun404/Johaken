@@ -610,6 +610,44 @@ function buildBotLockStore(store) {
   };
 }
 
+function buildViewOnceStore(store) {
+  const get = () => {
+    const d = store.get();
+    return {
+      global: Boolean(d.global),
+      chats: d.chats && typeof d.chats === "object" ? { ...d.chats } : {}
+    };
+  };
+
+  return {
+    store,
+    get,
+    isEnabled(jid) {
+      const d = get();
+      if (jid && typeof d.chats[jid] === "boolean") return d.chats[jid];
+      return d.global;
+    },
+    async setGlobal(flag) {
+      await store.update((d) => {
+        d.global = Boolean(flag);
+        if (!d.chats || typeof d.chats !== "object") d.chats = {};
+      });
+      return get();
+    },
+    async setChat(jid, flag) {
+      await store.update((d) => {
+        if (!d.chats || typeof d.chats !== "object") d.chats = {};
+        if (flag === null) delete d.chats[jid];
+        else d.chats[jid] = Boolean(flag);
+      });
+      return get();
+    },
+    flush() {
+      return store.flush();
+    }
+  };
+}
+
 export async function createStores(dirs, config) {
   const defaultPublic = !config.selfMode;
   const defaultStyle = {
@@ -634,6 +672,7 @@ export async function createStores(dirs, config) {
     aiMemory: new DiskJson(path.join(dirs.db, "chie.json"), {}),
     rebootMark: new DiskJson(path.join(dirs.db, "saikido.json"), { jid: null, quoted: null, text: null, at: null }),
     pendingJoins: new DiskJson(path.join(dirs.db, "machi.json"), { items: {} }),
+    viewOnce: new DiskJson(path.join(dirs.db, "ichido.json"), { global: false, chats: {} }),
     botMode: new DiskJson(dirs.botModeFile || path.join(dirs.data, "jotai.json"), {
       isPublic: defaultPublic,
       updatedAt: null,
@@ -659,6 +698,7 @@ export async function createStores(dirs, config) {
     aiMemory: buildAiMemoryStore(rawStores.aiMemory),
     rebootMark: buildRebootMarkStore(rawStores.rebootMark),
     pendingJoins: buildPendingJoinsStore(rawStores.pendingJoins),
+    viewOnce: buildViewOnceStore(rawStores.viewOnce),
     botMode: buildBotModeStore(rawStores.botMode, defaultPublic),
     botLock: buildBotLockStore(rawStores.botLock),
     caches: {

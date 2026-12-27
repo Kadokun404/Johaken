@@ -42,7 +42,7 @@ switch at runtime with `.style mode <ad|footer|card|plain>` or `.reply custom -a
 - `card` — `extendedTextMessage` link preview card with plain fallback.
 - `plain` — clean plain text message.
 
-## commands (36)
+## commands (39)
 
 | category | id | aliases | note |
 | :--- | :--- | :--- | :--- |
@@ -61,6 +61,7 @@ switch at runtime with `.style mode <ad|footer|card|plain>` or `.reply custom -a
 | `downloader` | `media.threads` | `threads`, `tsdl`, `th`, `tdl` | download Threads photos, videos, or mixed carousels as a WhatsApp album |
 | `media` | `media.webp` | `sticker`, `s`, `toimg` | png/image ↔ 512×512 webp sticker |
 | `media` | `media.hd` | `hd`, `upscale`, `remini` | AI upscale images 2x or 4x via iloveimg.com |
+| `media` | `media.viewonce` | `rvo`, `avo`, `antiviewonce`, `vv` | cache & reveal view-once media (manual reply or auto-reveal) |
 | `media` | `media.xhamster` | `xh`, `xhamster` | xhamster video metadata/streams (1080p HLS & direct MP4) or search |
 | `tools` | `media.cat` | `cat`, `readfile`, `viewdoc` | preview code/text with Copy button or resend docs/media natively |
 | `tools` | `media.tourl` | `tourl`, `upload` | upload media/files to direct URL with Copy URL button |

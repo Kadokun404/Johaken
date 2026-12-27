@@ -11,12 +11,15 @@ function parseDigits(raw) {
 }
 
 const VALID_MODES = new Set(["ad", "footer", "card", "plain"]);
+const VALID_WA_BROWSERS = new Set(["auto", "android", "chrome", "web"]);
 
 export function readConfig(env = process.env) {
   const botName = env.BOT_NAME?.trim() || "Yuzuken";
   const tagline = env.BOT_TAGLINE?.trim() || "minimal whatsapp engine";
   const rawMode = (env.DISPLAY_MODE || "ad").trim().toLowerCase();
   const displayMode = VALID_MODES.has(rawMode) ? rawMode : "ad";
+  const rawBrowser = (env.WA_BROWSER || "auto").trim().toLowerCase();
+  const waBrowser = VALID_WA_BROWSERS.has(rawBrowser) ? rawBrowser : "auto";
   const rawPair = (env.PAIRING_CODE || "").trim().toUpperCase();
 
   return {
@@ -29,6 +32,7 @@ export function readConfig(env = process.env) {
     defaultPrefix: env.DEFAULT_PREFIX?.trim() || ".",
     timezone: env.TIMEZONE?.trim() || "Asia/Jakarta",
     displayMode,
+    waBrowser,
     dryRun: env.YUZUKEN_DRY_RUN === "1",
     selfMode: env.SELF_MODE === "1",
     logLevel: (env.LOG_LEVEL || "info").toLowerCase(),

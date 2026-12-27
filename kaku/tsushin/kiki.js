@@ -212,6 +212,13 @@ export function bindEvents(runtime, client) {
               recentDeletes
             );
           }
+          if (runtime.adapters?.viewOnce) {
+            try {
+              await runtime.adapters.viewOnce.capture(rawMessage, sock);
+            } catch (err) {
+              runtime.log.warn(`viewonce capture error: ${err.message}`);
+            }
+          }
           await runtime.ingest(rawMessage, sock);
         }
       }

@@ -28,6 +28,7 @@ export async function collectGarbage(
     storePresences: 0,
     thumbs: 0,
     media: 0,
+    viewOnce: 0,
     sharpFlushed: false
   };
 
@@ -61,6 +62,10 @@ export async function collectGarbage(
   } else {
     pruned.messagesCache = caches?.messages?.prune?.() || 0;
     pruned.roomMetaCache = caches?.roomMeta?.prune?.() || 0;
+  }
+
+  if (typeof runtime?.adapters?.viewOnce?.prune === "function") {
+    pruned.viewOnce = (await runtime.adapters.viewOnce.prune()) || 0;
   }
 
   pruned.sharpFlushed = flushSharpCache();

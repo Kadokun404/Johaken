@@ -13,6 +13,7 @@ export function createDirs(rootDir = DEFAULT_ROOT) {
     auth: path.join(data, "ninsho"),
     db: path.join(data, "tana"),
     cache: path.join(data, "ichiji"),
+    viewOnceCache: path.join(data, "ichiji", "viewonce"),
     trash: path.join(data, "gomi"),
     archive: path.join(root, "archive"),
     archiveIndexFile: path.join(data, "tana", "archive.json"),

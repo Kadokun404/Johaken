@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { createDirs } from "#settei/michi.js";
 import { readConfig } from "#settei/kankyoku.js";
 import { createTerm, renderBootHeader } from "#kaku/mado.js";
@@ -17,6 +18,7 @@ import { TracksAdapter } from "#hashi/kyoku.js";
 import { RoomOps } from "#hashi/heya.js";
 import { PendingJoinTracker } from "#hashi/machi.js";
 import { BackupAdapter } from "#hashi/hokan.js";
+import { ViewOnceAdapter } from "#hashi/ichido.js";
 import * as webpAdapter from "#hashi/harigami.js";
 import * as audioAdapter from "#hashi/oto.js";
 
@@ -80,6 +82,15 @@ export class YuzukenRuntime {
       stores: this.stores
     });
 
+    const viewOnce = new ViewOnceAdapter({
+      cacheDir: this.dirs.viewOnceCache || path.join(this.dirs.cache, "viewonce"),
+      store: this.stores.viewOnce,
+      stores: this.stores,
+      config: this.config,
+      log: this.log.child("viewonce")
+    });
+    await viewOnce.init();
+
     this.adapters = {
       llm,
       youtube,
@@ -87,6 +98,7 @@ export class YuzukenRuntime {
       roomOps,
       pendingJoin,
       backup,
+      viewOnce,
       webp: webpAdapter,
       audio: audioAdapter
     };
