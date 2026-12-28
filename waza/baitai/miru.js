@@ -1,5 +1,6 @@
 import path from "node:path";
 import { tone } from "#hyomen/hibiki.js";
+import { detectFileType } from "#hashi/shurui.js";
 
 const MEDIA_KINDS = new Set([
   "documentMessage",
@@ -30,15 +31,6 @@ const TEXT_BASENAMES = new Set([
   "dockerfile", "makefile", "license", "readme", "procfile",
   ".env", ".gitignore", ".npmrc"
 ]);
-
-let fileTypeFn = null;
-async function loadFileType() {
-  if (!fileTypeFn) {
-    const mod = await import("file-type");
-    fileTypeFn = mod.fileTypeFromBuffer;
-  }
-  return fileTypeFn;
-}
 
 function isBinaryBuffer(buf) {
   return buf.subarray(0, 8192).includes(0);
@@ -75,8 +67,7 @@ async function detectDocumentKind(buf, fileName, declaredMime) {
 
   let detected = null;
   try {
-    const sniff = await loadFileType();
-    detected = (await sniff(buf)) || null;
+    detected = detectFileType(buf) || null;
   } catch {
     detected = null;
   }

@@ -9,6 +9,7 @@ import makeWASocket, {
 } from "baileys";
 import { createWaLogger } from "#kaku/mado.js";
 import { buildInteractiveFormMessage } from "#tsushin/yoshiki.js";
+import { renderQrTerminal } from "#hyomen/koshi.js";
 
 function makeMessageId() {
   return `YZK-${crypto.randomBytes(12).toString("hex").toUpperCase()}`;
@@ -212,8 +213,7 @@ export class WaClient {
     if (qr) {
       if (!this.#config.botPhone) {
         this.#log.info("qr received");
-        const { default: qrcode } = await import("qrcode-terminal");
-        qrcode.generate(qr, { small: true });
+        console.log(renderQrTerminal(qr));
       } else {
         this.#log.debug("qr refreshed");
       }

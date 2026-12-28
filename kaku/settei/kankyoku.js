@@ -1,7 +1,16 @@
 import path from "node:path";
-import dotenv from "dotenv";
 
-dotenv.config({ path: path.resolve(import.meta.dirname, "..", "..", ".env"), quiet: true });
+export function loadEnvFileSafe(filePath) {
+  try {
+    process.loadEnvFile(filePath);
+    return true;
+  } catch (err) {
+    if (err?.code === "ENOENT") return false;
+    throw err;
+  }
+}
+
+loadEnvFileSafe(path.resolve(import.meta.dirname, "..", "..", ".env"));
 
 function parseDigits(raw) {
   return String(raw || "")

@@ -1,4 +1,5 @@
 import { tone } from "#hyomen/hibiki.js";
+import { detectFileType } from "#hashi/shurui.js";
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const MEDIA_KINDS = new Set([
@@ -19,15 +20,6 @@ const DEFAULT_META = {
   documentMessage: { fileName: "file.bin", mimetype: "application/octet-stream" }
 };
 
-let fileTypeFn = null;
-async function loadFileType() {
-  if (!fileTypeFn) {
-    const mod = await import("file-type");
-    fileTypeFn = mod.fileTypeFromBuffer;
-  }
-  return fileTypeFn;
-}
-
 function declaredLength(node) {
   const raw = node?.fileLength;
   if (typeof raw === "number") return raw;
@@ -45,8 +37,7 @@ async function resolveMeta(buf, kind, node) {
 
   let detected = null;
   try {
-    const sniff = await loadFileType();
-    detected = (await sniff(buf)) || null;
+    detected = detectFileType(buf) || null;
   } catch {
     detected = null;
   }

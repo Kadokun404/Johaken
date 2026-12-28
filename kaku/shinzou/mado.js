@@ -1,5 +1,3 @@
-import pino from "pino";
-
 const RANKS = {
   debug: 10,
   info: 20,
@@ -78,8 +76,48 @@ export function createTerm(scope = "yuzuken", minLevel = process.env.LOG_LEVEL |
   };
 }
 
+const WA_RANKS = {
+  trace: 10,
+  debug: 20,
+  info: 30,
+  warn: 40,
+  error: 50,
+  fatal: 60,
+  silent: 100
+};
+
+function makeWaLogger(initialLevel = "silent", bindings = {}) {
+  const logger = {
+    level: String(initialLevel || "silent").toLowerCase(),
+    child(extra = {}) {
+      return makeWaLogger(logger.level, { ...bindings, ...extra });
+    }
+  };
+
+  const emit = (lvl, obj, msg) => {
+    const curRank = WA_RANKS[String(logger.level || "silent").toLowerCase()] ?? 100;
+    const msgRank = WA_RANKS[lvl] ?? 100;
+    if (msgRank < curRank) return;
+    const payload =
+      msg !== undefined
+        ? [obj, msg]
+        : [obj];
+    const hasBindings = bindings && Object.keys(bindings).length > 0;
+    const parts = hasBindings ? [bindings, ...payload] : payload;
+    const line = stringify(parts.filter((x) => x !== undefined));
+    if (lvl === "error" || lvl === "fatal") console.error(line);
+    else if (lvl === "warn") console.warn(line);
+    else console.log(line);
+  };
+
+  for (const lvl of ["trace", "debug", "info", "warn", "error", "fatal"]) {
+    logger[lvl] = (obj, msg) => emit(lvl, obj, msg);
+  }
+  return logger;
+}
+
 export function createWaLogger(level = "silent") {
-  return pino({ level });
+  return makeWaLogger(level);
 }
 
 export function renderBootHeader({
