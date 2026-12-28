@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import pinCmd from "#waza/baitai/pinterest.js";
-import { clearSession, parsePinterestUrl } from "#hashi/pinterest.js";
+import { clearSession, parsePinterestUrl, downloadPin } from "#hashi/pinterest.js";
 import { createFrame } from "#tsushin/waku.js";
 
 function makeSock() {
@@ -624,4 +624,324 @@ test("parsePinterestUrl strips /sent/ suffixes and parses board section URLs", (
     url: "https://www.pinterest.com/alice/my-board/"
   });
 });
+
+test("downloadPin and .pin dl send multi-image carousel pin as album", async () => {
+  const origFetch = globalThis.fetch;
+  clearSession();
+  const jid = "120363000000000785@g.us";
+
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s === "https://www.pinterest.com/") return homeResponse();
+    if (s.includes("PinResource")) {
+      return Response.json({
+        resource_response: {
+          data: {
+            id: "2000000001",
+            title: "Carousel Set",
+            carousel_data: {
+              carousel_slots: [
+                { images: { orig: { url: "https://i.pinimg.com/originals/c1.jpg", width: 1000, height: 1000 } } },
+                { images: { orig: { url: "https://i.pinimg.com/originals/c2.jpg", width: 1000, height: 1000 } } },
+                { images: { orig: { url: "https://i.pinimg.com/originals/c3.jpg", width: 1000, height: 1000 } } }
+              ]
+            }
+          }
+        }
+      });
+    }
+    return new Response(Buffer.from(`img:${s}`), { status: 200 });
+  };
+
+  try {
+    const meta = await downloadPin("https://www.pinterest.com/pin/2000000001/");
+    assert.equal(meta.delivery, "album");
+    assert.equal(meta.mediaCount, 3);
+    assert.equal(meta.imageCount, 3);
+    assert.equal(meta.videoCount, 0);
+    assert.equal(meta.isAlbum, true);
+    assert.equal(meta.isMixed, false);
+
+    const sock = await runPin(jid, ["dl", "https://www.pinterest.com/pin/2000000001/"]);
+    const album = sock.sent.find((x) => x.content?.album);
+    const imgs = sock.sent.filter((x) => x.content?.image);
+    assert.deepEqual(album?.content?.album, { expectedImageCount: 3, expectedVideoCount: 0 });
+    assert.equal(imgs.length, 3);
+    assert.match(imgs[0].content.caption || "", /3 photos/);
+  } finally {
+    globalThis.fetch = origFetch;
+    clearSession();
+  }
+});
+
+test("downloadPin and .pin dl send mixed video + image story pin as album and resolve HLS to MP4", async () => {
+  const origFetch = globalThis.fetch;
+  clearSession();
+  const jid = "120363000000000786@g.us";
+  const hlsUrl = "https://v1.pinimg.com/videos/iht/hls/aa/bb/cc/mixed1.m3u8";
+  const expectedMp4 = "https://v1.pinimg.com/videos/iht/expMp4/aa/bb/cc/mixed1_720w.mp4";
+
+  globalThis.fetch = async (url, init = {}) => {
+    const s = String(url);
+    if (s === "https://www.pinterest.com/") return homeResponse();
+    if (init.method === "HEAD" && s === expectedMp4) {
+      return new Response(null, {
+        status: 200,
+        headers: { "content-type": "video/mp4", "content-length": "12345" }
+      });
+    }
+    if (s.includes("PinResource")) {
+      return Response.json({
+        resource_response: {
+          data: {
+            id: "2000000002",
+            title: "Mixed Story",
+            story_pin_data: {
+              pages: [
+                {
+                  blocks: [
+                    {
+                      type: "story_pin_video_block",
+                      video: {
+                        video_list: {
+                          V_HLSV4: {
+                            url: hlsUrl,
+                            width: 720,
+                            height: 1280,
+                            duration: 12000,
+                            thumbnail: "https://i.pinimg.com/originals/poster1.jpg"
+                          }
+                        }
+                      }
+                    }
+                  ],
+                  image: { images: { originals: { url: "https://i.pinimg.com/originals/poster1.jpg" } } }
+                },
+                {
+                  blocks: [
+                    {
+                      type: "story_pin_image_block",
+                      image: { images: { originals: { url: "https://i.pinimg.com/originals/m1.jpg", width: 1080, height: 1920 } } }
+                    }
+                  ]
+                },
+                {
+                  blocks: [
+                    {
+                      type: "story_pin_image_block",
+                      image: { images: { originals: { url: "https://i.pinimg.com/originals/m2.jpg", width: 1080, height: 1920 } } }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      });
+    }
+    return new Response(Buffer.from(`media:${s}`), { status: 200 });
+  };
+
+  try {
+    const meta = await downloadPin("2000000002");
+    assert.equal(meta.delivery, "album");
+    assert.equal(meta.mediaCount, 3);
+    assert.equal(meta.imageCount, 2);
+    assert.equal(meta.videoCount, 1);
+    assert.equal(meta.isMixed, true);
+    assert.equal(meta.mediaType, "mixed");
+    assert.equal(meta.media[0].type, "video");
+    assert.equal(meta.media[0].mp4Url, expectedMp4);
+
+    const sock = await runPin(jid, ["dl", "https://www.pinterest.com/pin/2000000002/"]);
+    const album = sock.sent.find((x) => x.content?.album);
+    const items = sock.sent.filter((x) => x.content?.image || x.content?.video);
+    assert.deepEqual(album?.content?.album, { expectedImageCount: 2, expectedVideoCount: 1 });
+    assert.equal(items.length, 3);
+    for (const item of items) {
+      assert.equal(item.content.association?.type, "MEDIA_ALBUM");
+      assert.equal(item.content.association?.parent?.key?.id, album.msg.key.id);
+    }
+    assert.match(items[0].content.caption || "", /2 photos, 1 video/);
+  } finally {
+    globalThis.fetch = origFetch;
+    clearSession();
+  }
+});
+
+test("downloadPin and .pin dl treat single-page video story pin with poster cover as single video", async () => {
+  const origFetch = globalThis.fetch;
+  clearSession();
+  const jid = "120363000000000787@g.us";
+
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s === "https://www.pinterest.com/") return homeResponse();
+    if (s.includes("PinResource")) {
+      return Response.json({
+        resource_response: {
+          data: {
+            id: "2000000003",
+            title: "Single Video Story",
+            images: { orig: { url: "https://i.pinimg.com/originals/cover.jpg" } },
+            story_pin_data: {
+              pages: [
+                {
+                  image: { images: { originals: { url: "https://i.pinimg.com/originals/cover.jpg" } } },
+                  blocks: [
+                    {
+                      type: "story_pin_image_block",
+                      image: { images: { originals: { url: "https://i.pinimg.com/originals/cover.jpg" } } }
+                    },
+                    {
+                      type: "story_pin_video_block",
+                      video: {
+                        video_list: {
+                          V_720P: {
+                            url: "https://v1.pinimg.com/videos/iht/expMp4/single_720w.mp4",
+                            width: 720,
+                            height: 1280,
+                            duration: 9400,
+                            thumbnail: "https://i.pinimg.com/originals/cover.jpg"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      });
+    }
+    return new Response(Buffer.from(`bytes:${s}`), { status: 200 });
+  };
+
+  try {
+    const meta = await downloadPin("2000000003");
+    assert.equal(meta.delivery, "video");
+    assert.equal(meta.mediaCount, 1);
+    assert.equal(meta.imageCount, 0);
+    assert.equal(meta.videoCount, 1);
+    assert.equal(meta.isAlbum, false);
+    assert.equal(meta.isMixed, false);
+
+    const sock = await runPin(jid, ["dl", "2000000003"]);
+    assert.equal(sock.sent.some((x) => x.content?.album), false);
+    const vid = sock.sent.find((x) => x.content?.video);
+    assert.ok(vid, "expected single sendVideo");
+    assert.equal(vid.content.mimetype, "video/mp4");
+    assert.equal(vid.content.seconds, 9);
+  } finally {
+    globalThis.fetch = origFetch;
+    clearSession();
+  }
+});
+
+test("downloadPin and .pin dl send multi-video story pin as video album", async () => {
+  const origFetch = globalThis.fetch;
+  clearSession();
+  const jid = "120363000000000788@g.us";
+
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s === "https://www.pinterest.com/") return homeResponse();
+    if (s.includes("PinResource")) {
+      return Response.json({
+        resource_response: {
+          data: {
+            id: "2000000004",
+            title: "Two Video Story",
+            story_pin_data: {
+              pages: [
+                {
+                  video: {
+                    video_list: {
+                      V_720P: { url: "https://v1.pinimg.com/videos/v1_720w.mp4", width: 720, height: 1280, duration: 5000 }
+                    }
+                  }
+                },
+                {
+                  blocks: [
+                    {
+                      type: "story_pin_video_block",
+                      video: {
+                        video_list: {
+                          V_720P: { url: "https://v1.pinimg.com/videos/v2_720w.mp4", width: 720, height: 1280, duration: 6000 }
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      });
+    }
+    return new Response(Buffer.from(`vid:${s}`), { status: 200 });
+  };
+
+  try {
+    const meta = await downloadPin("2000000004");
+    assert.equal(meta.delivery, "album");
+    assert.equal(meta.mediaCount, 2);
+    assert.equal(meta.videoCount, 2);
+
+    const sock = await runPin(jid, ["dl", "2000000004"]);
+    const album = sock.sent.find((x) => x.content?.album);
+    const vids = sock.sent.filter((x) => x.content?.video);
+    assert.deepEqual(album?.content?.album, { expectedImageCount: 0, expectedVideoCount: 2 });
+    assert.equal(vids.length, 2);
+    assert.match(vids[0].content.caption || "", /2 videos/);
+  } finally {
+    globalThis.fetch = origFetch;
+    clearSession();
+  }
+});
+
+test(".pin dl supports quoted pin.it reply and .pin download alias", async () => {
+  const origFetch = globalThis.fetch;
+  clearSession();
+  const jid = "120363000000000789@g.us";
+
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s === "https://www.pinterest.com/") return homeResponse();
+    if (s === "https://pin.it/dlreply") {
+      const res = new Response(null, { status: 200 });
+      Object.defineProperty(res, "url", { value: "https://www.pinterest.com/pin/2000000005/sent/" });
+      return res;
+    }
+    if (s.includes("PinResource")) {
+      return Response.json({
+        resource_response: {
+          data: {
+            id: "2000000005",
+            title: "Reply DL Pin",
+            images: { orig: { url: "https://i.pinimg.com/originals/reply.jpg" } }
+          }
+        }
+      });
+    }
+    return new Response(Buffer.from("reply-bytes"), { status: 200 });
+  };
+
+  try {
+    const s1 = await runPin(jid, ["dl"], { quotedText: "download this https://pin.it/dlreply please" });
+    const img1 = s1.sent.find((x) => x.content?.image);
+    assert.ok(img1, "expected image for .pin dl reply");
+    assert.match(img1.content.caption, /Reply DL Pin/);
+
+    const s2 = await runPin(jid, ["download", "https://pin.it/dlreply"]);
+    const img2 = s2.sent.find((x) => x.content?.image);
+    assert.ok(img2, "expected image for .pin download alias");
+    assert.match(img2.content.caption, /Reply DL Pin/);
+  } finally {
+    globalThis.fetch = origFetch;
+    clearSession();
+  }
+});
+
 

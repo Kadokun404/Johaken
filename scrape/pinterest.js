@@ -481,6 +481,59 @@ function extractImagesMap(imagesObj) {
   return images;
 }
 
+function pickBestImageFromMap(imgs) {
+  if (!imgs || typeof imgs !== "object") return null;
+  for (const key of ["orig", "originals", "736x", "750x", "474x", "236x", "170x"]) {
+    const entry = imgs[key];
+    if (entry && typeof entry.url === "string" && entry.url) {
+      return {
+        url: entry.url,
+        width: Number(entry.width) || null,
+        height: Number(entry.height) || null,
+      };
+    }
+  }
+  const candidates = Object.values(imgs).filter(
+    (entry) => entry && typeof entry.url === "string" && entry.url
+  );
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => (Number(b.width) || 0) - (Number(a.width) || 0));
+  return {
+    url: candidates[0].url,
+    width: Number(candidates[0].width) || null,
+    height: Number(candidates[0].height) || null,
+  };
+}
+
+function toVideoMedia(v) {
+  return {
+    type: "video",
+    url: v.mp4Url || v.url,
+    mp4Url: v.mp4Url || null,
+    hlsUrl: v.hlsUrl || null,
+    width: v.width || null,
+    height: v.height || null,
+    durationMs: v.durationMs ?? null,
+    durationSec: v.durationSec ?? null,
+    thumbnail: v.thumbnail || null,
+    streams: Array.isArray(v.streams) ? v.streams.map((s) => ({ ...s })) : [],
+  };
+}
+
+function toImageMedia(url, width = null, height = null) {
+  return {
+    type: "image",
+    url,
+    width: width || null,
+    height: height || null,
+    isGif: /\.gif(?:[?#]|$)/i.test(url || ""),
+  };
+}
+
+function videoDedupeKey(v) {
+  return `video:${v?.mp4Url || v?.hlsUrl || v?.url || ""}`;
+}
+
 function extractStoryPages(storyPinData) {
   const rawPages = storyPinData?.pages;
   if (!Array.isArray(rawPages) || rawPages.length === 0) return [];
@@ -488,36 +541,71 @@ function extractStoryPages(storyPinData) {
   return rawPages.map((pg, index) => {
     const blocks = Array.isArray(pg?.blocks) ? pg.blocks : [];
     const texts = [];
-    let pageImage =
-      pg?.image?.images?.originals?.url ||
-      pg?.image?.images?.["736x"]?.url ||
-      pg?.image?.images?.orig?.url ||
-      null;
-    let pageVideo = null;
+    const pageCover = pickBestImageFromMap(pg?.image?.images || pg?.image_adjusted?.images);
+    const pageVideos = [];
+    const seenVideos = new Set();
+    const explicitImages = [];
+    const seenImages = new Set();
+
+    const addVideo = (videoList) => {
+      const v = extractVideoFromVideoList(videoList);
+      if (!v) return;
+      const key = videoDedupeKey(v);
+      if (seenVideos.has(key)) return;
+      seenVideos.add(key);
+      pageVideos.push(v);
+    };
+
+    const addImage = (imgObj) => {
+      if (!imgObj?.url || seenImages.has(imgObj.url)) return;
+      seenImages.add(imgObj.url);
+      explicitImages.push(imgObj);
+    };
+
+    if (pg?.video?.video_list) {
+      addVideo(pg.video.video_list);
+    }
 
     for (const block of blocks) {
       if (typeof block?.text === "string" && block.text.trim()) {
         texts.push(block.text.trim());
       }
-      if (!pageImage && block?.image?.images) {
-        const imgs = block.image.images;
-        pageImage =
-          imgs.originals?.url ||
-          imgs.orig?.url ||
-          imgs["736x"]?.url ||
-          Object.values(imgs).find((v) => v?.url)?.url ||
-          null;
+      if (block?.video?.video_list) {
+        addVideo(block.video.video_list);
       }
-      if (!pageVideo && block?.video?.video_list) {
-        pageVideo = extractVideoFromVideoList(block.video.video_list);
+      if (block?.type !== "story_pin_video_block") {
+        const blockImg = pickBestImageFromMap(
+          block?.image?.images || block?.image_adjusted?.images
+        );
+        if (blockImg) addImage(blockImg);
       }
+    }
+
+    const pageMedia = [];
+    if (pageVideos.length > 0) {
+      const videoThumbs = new Set(pageVideos.map((v) => v.thumbnail).filter(Boolean));
+      for (const v of pageVideos) {
+        pageMedia.push(toVideoMedia(v));
+      }
+      for (const img of explicitImages) {
+        if (!videoThumbs.has(img.url)) {
+          pageMedia.push(toImageMedia(img.url, img.width, img.height));
+        }
+      }
+    } else if (explicitImages.length > 0) {
+      for (const img of explicitImages) {
+        pageMedia.push(toImageMedia(img.url, img.width, img.height));
+      }
+    } else if (pageCover) {
+      pageMedia.push(toImageMedia(pageCover.url, pageCover.width, pageCover.height));
     }
 
     return {
       index,
       text: texts.join(" ").trim() || null,
-      image: pageImage,
-      video: pageVideo,
+      image: explicitImages[0]?.url || pageCover?.url || null,
+      video: pageVideos[0] || null,
+      media: pageMedia,
     };
   });
 }
@@ -527,18 +615,18 @@ function extractCarousel(carouselData) {
   if (!Array.isArray(slots) || slots.length === 0) return [];
 
   return slots.map((slot) => {
-    const imgs = slot?.images || {};
-    const image =
-      imgs.orig?.url ||
-      imgs.originals?.url ||
-      imgs["736x"]?.url ||
-      Object.values(imgs).find((v) => v?.url)?.url ||
-      null;
+    const bestImg = pickBestImageFromMap(slot?.images);
+    const video = extractVideoFromVideoList(
+      slot?.videos?.video_list || slot?.video?.video_list
+    );
     return {
       title: slot?.title || null,
       description: slot?.details || slot?.description || null,
       link: slot?.link || null,
-      image,
+      image: bestImg?.url || null,
+      width: bestImg?.width || null,
+      height: bestImg?.height || null,
+      video,
     };
   });
 }
@@ -558,62 +646,147 @@ function extractPinMedia(pin) {
   const storyPages = extractStoryPages(pin?.story_pin_data);
   const carousel = extractCarousel(pin?.carousel_data);
 
-  let video = extractVideoFromVideoList(pin?.videos?.video_list);
+  const topLevelVideo = extractVideoFromVideoList(pin?.videos?.video_list);
+  let video = topLevelVideo;
+  if (!video && carousel.length > 0) {
+    video = carousel.find((slot) => slot.video)?.video || null;
+  }
   if (!video && storyPages.length > 0) {
     video = storyPages.find((pg) => pg.video)?.video || null;
   }
 
+  const media = [];
+  const seenMedia = new Set();
+  const pushMedia = (item) => {
+    if (!item || !item.url) return;
+    const key = item.type === "video" ? videoDedupeKey(item) : `image:${item.url}`;
+    if (seenMedia.has(key)) return;
+    seenMedia.add(key);
+    media.push(item);
+  };
+
+  if (carousel.length > 0) {
+    for (const slot of carousel) {
+      if (slot.video) {
+        pushMedia(toVideoMedia(slot.video));
+      } else if (slot.image) {
+        pushMedia(toImageMedia(slot.image, slot.width, slot.height));
+      }
+    }
+    if (topLevelVideo && !media.some((m) => m.type === "video")) {
+      const topItem = toVideoMedia(topLevelVideo);
+      const topKey = videoDedupeKey(topItem);
+      if (!seenMedia.has(topKey)) {
+        seenMedia.add(topKey);
+        media.unshift(topItem);
+      }
+    }
+  } else if (storyPages.length > 0) {
+    for (const pg of storyPages) {
+      for (const item of pg.media || []) {
+        pushMedia(item);
+      }
+    }
+  }
+
+  if (media.length === 0) {
+    if (video) {
+      pushMedia(toVideoMedia(video));
+    } else if (image) {
+      pushMedia(toImageMedia(image, Number(origDims.width) || null, Number(origDims.height) || null));
+    }
+  }
+
+  const imageCount = media.filter((m) => m.type === "image").length;
+  const videoCount = media.filter((m) => m.type === "video").length;
+  const isAlbum = media.length > 1;
+  const isMixed = imageCount > 0 && videoCount > 0;
+
   let mediaType = "image";
-  if (video) mediaType = "video";
-  else if (isGif) mediaType = "gif";
+  if (isMixed) mediaType = "mixed";
+  else if (videoCount > 0 && media.length === 1) mediaType = "video";
   else if (carousel.length > 0) mediaType = "carousel";
+  else if (storyPages.length > 0 && media.length > 1) mediaType = "story";
+  else if (video) mediaType = "video";
+  else if (isGif) mediaType = "gif";
   else if (storyPages.length > 0) mediaType = "story";
 
   return {
     mediaType,
     isVideo: Boolean(video),
     isGif,
+    isAlbum,
+    isMixed,
     width: Number(origDims.width) || video?.width || null,
     height: Number(origDims.height) || video?.height || null,
     image,
     images,
     video,
+    media,
     storyPages,
     carousel,
   };
 }
 
 async function enrichPinsWithMp4(pins, { concurrency = 5 } = {}) {
-  const targets = pins.filter(
-    (pin) => pin?.video && !pin.video.mp4Url && pin.video.hlsUrl
-  );
-  if (targets.length === 0) return pins;
+  const byHls = new Map();
+  const register = (v) => {
+    if (!v || typeof v !== "object" || v.mp4Url || !v.hlsUrl) return;
+    if (!byHls.has(v.hlsUrl)) byHls.set(v.hlsUrl, new Set());
+    byHls.get(v.hlsUrl).add(v);
+  };
+
+  for (const pin of pins) {
+    if (!pin || typeof pin !== "object") continue;
+    register(pin.video);
+    for (const m of pin.media || []) {
+      if (m?.type === "video") register(m);
+    }
+    for (const pg of pin.storyPages || []) {
+      register(pg?.video);
+      for (const m of pg?.media || []) {
+        if (m?.type === "video") register(m);
+      }
+    }
+    for (const slot of pin.carousel || []) {
+      register(slot?.video);
+    }
+  }
+
+  const hlsUrls = [...byHls.keys()];
+  if (hlsUrls.length === 0) return pins;
 
   let cursor = 0;
-  const workerCount = Math.max(1, Math.min(concurrency, targets.length));
+  const workerCount = Math.max(1, Math.min(concurrency, hlsUrls.length));
   const workers = Array.from({ length: workerCount }, async () => {
-    while (cursor < targets.length) {
+    while (cursor < hlsUrls.length) {
       const idx = cursor++;
-      const pin = targets[idx];
-      const resolved = await resolveVideoMp4(pin.video.hlsUrl);
-      if (resolved) {
-        pin.video.mp4Url = resolved.url;
-        pin.video.url = resolved.url;
-        pin.video.sizeBytes = resolved.sizeBytes;
-        pin.video.streams = [
-          {
-            key: `RESOLVED_${resolved.quality.toUpperCase()}_${resolved.codec.toUpperCase()}`,
-            url: resolved.url,
-            format: "mp4",
-            codec: resolved.codec,
-            width: pin.video.width,
-            height: pin.video.height,
-            durationMs: pin.video.durationMs,
-            thumbnail: pin.video.thumbnail,
-            sizeBytes: resolved.sizeBytes,
-          },
-          ...pin.video.streams,
-        ];
+      const hlsUrl = hlsUrls[idx];
+      const resolved = await resolveVideoMp4(hlsUrl);
+      if (!resolved) continue;
+
+      for (const v of byHls.get(hlsUrl)) {
+        v.mp4Url = resolved.url;
+        v.url = resolved.url;
+        v.sizeBytes = resolved.sizeBytes;
+        const streamKey = `RESOLVED_${resolved.quality.toUpperCase()}_${resolved.codec.toUpperCase()}`;
+        const existing = Array.isArray(v.streams) ? v.streams : [];
+        if (!existing.some((s) => s?.url === resolved.url)) {
+          v.streams = [
+            {
+              key: streamKey,
+              url: resolved.url,
+              format: "mp4",
+              codec: resolved.codec,
+              width: v.width || null,
+              height: v.height || null,
+              durationMs: v.durationMs ?? null,
+              thumbnail: v.thumbnail || null,
+              sizeBytes: resolved.sizeBytes,
+            },
+            ...existing,
+          ];
+        }
       }
     }
   });
@@ -778,11 +951,14 @@ function normalizePin(p) {
     isPromoted: Boolean(p.is_promoted),
     isVideo: media.isVideo,
     isGif: media.isGif,
+    isAlbum: media.isAlbum,
+    isMixed: media.isMixed,
     width: media.width,
     height: media.height,
     image: media.image,
     images: media.images,
     video: media.video,
+    media: media.media,
     storyPages: media.storyPages,
     carousel: media.carousel,
     stats: {
@@ -922,10 +1098,42 @@ async function getPin(input, { resolveMp4 = true } = {}) {
 
   if (!data) throw new Error(`Pin not found: ${id}`);
   const pin = normalizePin(data);
-  if (resolveMp4 && pin.video && !pin.video.mp4Url && pin.video.hlsUrl) {
+  if (resolveMp4) {
     await enrichPinsWithMp4([pin]);
   }
   return pin;
+}
+
+async function downloadPin(input, { resolveMp4 = true } = {}) {
+  const pin = await getPin(input, { resolveMp4 });
+  const media = Array.isArray(pin.media) ? pin.media : [];
+  const imagesList = media.filter((m) => m.type === "image");
+  const videosList = media.filter((m) => m.type === "video");
+  const delivery =
+    media.length > 1
+      ? "album"
+      : media.length === 1 && media[0].type === "video"
+      ? "video"
+      : media.length === 1
+      ? "image"
+      : "none";
+
+  return {
+    ...pin,
+    delivery,
+    mediaCount: media.length,
+    imageCount: imagesList.length,
+    videoCount: videosList.length,
+    isAlbum: media.length > 1,
+    isMixed: imagesList.length > 0 && videosList.length > 0,
+    media,
+    imagesList,
+    videosList,
+    headers: {
+      ...DEFAULT_HEADERS,
+      Referer: `${ORIGIN}/`,
+    },
+  };
 }
 
 async function searchPage(
@@ -1522,6 +1730,7 @@ export {
   deriveMp4Candidates,
   resolveVideoMp4,
   getPin,
+  downloadPin,
   search,
   searchPage,
   searchPins,
@@ -1545,6 +1754,7 @@ export default {
   parsePinterestUrl,
   resolvePinterestUrl,
   getPin,
+  downloadPin,
   search,
   searchPage,
   searchPins,
@@ -1584,6 +1794,7 @@ if (isMain) {
       [
         "Usage:",
         "  node scrape/pinterest.js <url | @username | pin-id | query> [pins|videos|boards|users|suggest|stalk] [limit]",
+        "  node scrape/pinterest.js --dl <url|id>",
         "  node scrape/pinterest.js --pin <url|id>",
         "  node scrape/pinterest.js --video <query> [limit]",
         "  node scrape/pinterest.js --stalk <username|url> [limit]",
@@ -1597,7 +1808,13 @@ if (isMain) {
   }
 
   let run;
-  if (first === "--pin") {
+  if (first === "--dl") {
+    if (!args[1]) {
+      console.error("Usage: node scrape/pinterest.js --dl <url|id>");
+      process.exit(1);
+    }
+    run = downloadPin(args[1]);
+  } else if (first === "--pin") {
     if (!args[1]) {
       console.error("Usage: node scrape/pinterest.js --pin <url|id>");
       process.exit(1);

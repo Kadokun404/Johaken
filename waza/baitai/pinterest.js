@@ -7,7 +7,7 @@ import {
   searchUsers,
   searchBoards,
   searchSuggestions,
-  getPin,
+  downloadPin,
   stalkUser,
   getUserPins,
   getBoard,
@@ -18,6 +18,7 @@ import {
 const TARGET_PHOTOS = 20;
 const TARGET_VIDEOS = 3;
 const ALBUM_LIMIT = 10;
+const PIN_ALBUM_LIMIT = 20;
 const MAX_CACHE_KEYS = 40;
 const DL_CONCURRENCY = 5;
 const NUMERIC_ID_RE = /^\d{6,24}$/;
@@ -119,17 +120,26 @@ async function downloadPinEntries(pins, limit = ALBUM_LIMIT) {
   return fetched.filter(Boolean);
 }
 
+function formatMediaSummary(pin) {
+  const parts = [];
+  if (pin.imageCount > 0) parts.push(`${pin.imageCount} photo${pin.imageCount === 1 ? "" : "s"}`);
+  if (pin.videoCount > 0) parts.push(`${pin.videoCount} video${pin.videoCount === 1 ? "" : "s"}`);
+  return parts.join(", ");
+}
+
 function formatPinCaption(pin) {
   const title = typeof pin.title === "string" ? trimText(pin.title, 120) : "";
   const statsParts = [];
   if (pin.stats?.saves != null) statsParts.push(`${formatCount(pin.stats.saves)} saves`);
   if (pin.stats?.views != null) statsParts.push(`${formatCount(pin.stats.views)} views`);
   if (pin.stats?.reactions != null) statsParts.push(`${formatCount(pin.stats.reactions)} reactions`);
+  const mediaSummary = pin.mediaCount > 1 ? formatMediaSummary(pin) : "";
 
   const rows = [
     ...(title ? [["Title", title]] : []),
     ...(pin.pinner?.username ? [["Author", `@${pin.pinner.username}`]] : []),
     ...(pin.board?.name ? [["Board", pin.board.name]] : []),
+    ...(mediaSummary ? [["Media", mediaSummary]] : []),
     ...(statsParts.length ? [["Stats", statsParts.join(" · ")]] : []),
     ...(pin.url ? [["URL", pin.url]] : [])
   ];
@@ -138,32 +148,6 @@ function formatPinCaption(pin) {
   const desc = trimText(pin.description, 400);
   if (desc && desc !== title) lines.push("", desc);
   return lines.join("\n");
-}
-
-function collectMultiMediaEntries(pin) {
-  const entries = [];
-  const seen = new Set();
-  const push = (type, url, fallbackUrl = "") => {
-    if (!url || seen.has(url)) return;
-    seen.add(url);
-    entries.push({ type, url, fallbackUrl });
-  };
-
-  if (Array.isArray(pin.carousel) && pin.carousel.length > 0) {
-    for (const slot of pin.carousel) {
-      if (slot?.image) push("image", slot.image);
-    }
-  } else if (Array.isArray(pin.storyPages) && pin.storyPages.length > 0) {
-    for (const pg of pin.storyPages) {
-      if (pg?.video) {
-        push("video", pg.video.mp4Url || pg.video.url || pg.video.hlsUrl, pg.video.hlsUrl || "");
-      } else if (pg?.image) {
-        push("image", pg.image);
-      }
-    }
-  }
-
-  return entries.slice(0, ALBUM_LIMIT);
 }
 
 async function handleSearchAlbum(frame, query, isVideo) {
@@ -194,46 +178,51 @@ async function handleSearchAlbum(frame, query, isVideo) {
 
 async function handlePin(frame, target) {
   await frame.react("⏳").catch(() => {});
-  const pin = await getPin(target, { resolveMp4: true });
-  const caption = formatPinCaption(pin);
-
-  if (pin.video) {
-    const primaryUrl = pinVideoUrl(pin);
-    let buf = await downloadPinterestMedia(primaryUrl);
-    if (!buf && pin.video.hlsUrl && pin.video.hlsUrl !== primaryUrl) {
-      buf = await downloadPinterestMedia(pin.video.hlsUrl);
-    }
-    if (!buf) throw new Error("Failed to download Pinterest video.");
-    await frame.sendVideo(buf, caption, { mimetype: "video/mp4" });
-    await frame.react("✅").catch(() => {});
-    return;
+  const pin = await downloadPin(target, { resolveMp4: true });
+  const entries = (Array.isArray(pin.media) ? pin.media : []).slice(0, PIN_ALBUM_LIMIT);
+  if (!entries.length) {
+    throw new Error("No downloadable media found on this pin.");
   }
 
-  const multi = collectMultiMediaEntries(pin);
-  if (multi.length >= 2) {
-    const fetched = await mapConcurrent(multi, DL_CONCURRENCY, async (entry) => {
-      let buf = await downloadPinterestMedia(entry.url);
-      if (!buf && entry.fallbackUrl && entry.fallbackUrl !== entry.url) {
-        buf = await downloadPinterestMedia(entry.fallbackUrl);
+  const caption = formatPinCaption(pin);
+  const fetched = await mapConcurrent(entries, DL_CONCURRENCY, async (entry) => {
+    if (entry.type === "video") {
+      const primaryUrl = entry.mp4Url || entry.url || entry.hlsUrl;
+      let buf = await downloadPinterestMedia(primaryUrl);
+      if (!buf && entry.hlsUrl && entry.hlsUrl !== primaryUrl) {
+        buf = await downloadPinterestMedia(entry.hlsUrl);
       }
-      return buf ? { type: entry.type, buf } : null;
-    });
-    const ok = fetched.filter(Boolean);
-    if (!ok.length) throw new Error("Failed to download pin media.");
+      return buf
+        ? { type: "video", buf, durationSec: entry.durationSec ?? null, isGif: false }
+        : null;
+    }
+
+    const buf = await downloadPinterestMedia(entry.url);
+    return buf ? { type: "image", buf, durationSec: null, isGif: Boolean(entry.isGif) } : null;
+  });
+
+  const ok = fetched.filter(Boolean);
+  if (!ok.length) {
+    throw new Error("Failed to download pin media.");
+  }
+
+  if (ok.length > 1) {
     const items = ok.map((entry, idx) => ({
       [entry.type]: entry.buf,
-      mimetype: entry.type === "video" ? "video/mp4" : "image/jpeg",
+      mimetype: entry.type === "video" ? "video/mp4" : entry.isGif ? "image/gif" : "image/jpeg",
       ...(idx === 0 ? { caption } : {})
     }));
     await frame.sendAlbum(items);
-    await frame.react("✅").catch(() => {});
-    return;
+  } else if (ok[0].type === "video") {
+    const opts = {
+      mimetype: "video/mp4",
+      ...(ok[0].durationSec ? { seconds: Math.round(ok[0].durationSec) } : {})
+    };
+    await frame.sendVideo(ok[0].buf, caption, opts);
+  } else {
+    await frame.sendImage(ok[0].buf, caption);
   }
 
-  if (!pin.image) throw new Error("No downloadable media found on this pin.");
-  const buf = await downloadPinterestMedia(pin.image);
-  if (!buf) throw new Error("Failed to download Pinterest image.");
-  await frame.sendImage(buf, caption);
   await frame.react("✅").catch(() => {});
 }
 
@@ -479,12 +468,15 @@ const yuzuken = async (frame) => {
       const quotedUrl = findPinterestUrl(frame.quoted?.text);
       if (quotedUrl) return await handleResolvedTarget(frame, quotedUrl);
       return frame.note(
-        `Usage: ${p}pin <query | url | @user> · ${p}pin video <query> · ${p}pin stalk <user> · ${p}pin board <url>`
+        `Usage: ${p}pin <query | url | @user> · ${p}pin dl <url> · ${p}pin video <query> · ${p}pin stalk <user> · ${p}pin board <url>`
       );
     }
 
-    if (first === "dl") {
-      const target = args[1] || findPinterestUrl(frame.quoted?.text);
+    if (first === "dl" || first === "download") {
+      const target =
+        findPinterestUrl(args.slice(1).join(" ")) ||
+        args[1] ||
+        findPinterestUrl(frame.quoted?.text);
       if (!target) return frame.note(`Usage: ${p}pin dl <url | pin-id>`);
       return await handleResolvedTarget(frame, target);
     }
@@ -555,13 +547,14 @@ yuzuken.meta = {
   id: "media.pin",
   name: "Pinterest",
   cmd: ["pin"],
-  desc: "Search HD Pinterest photos/videos, download pin links (pin.it), stalk users, inspect boards, and search users/boards/suggestions",
+  desc: "Search HD Pinterest photos/videos, download pin links (single image, video, multi-image/mixed album, pin.it), stalk users, and inspect boards",
   category: "downloader",
-  usage: "{p}pin [video|stalk|userpins|board|users|boards|suggest] <query | url | @user>",
+  usage: "{p}pin [dl|video|stalk|userpins|board|users|boards|suggest] <url | query | @user>",
   guide: [
+    ["{p}pin dl <url | pin-id>", "Download a pin link (1 photo -> image, 1 video -> video, >1 photo or video+photo -> album; also works on reply)"],
+    ["{p}pin <url | pin-id>", "Shortcut to download a pin, board, or user profile URL (supports pin.it)"],
     ["{p}pin <query>", "Send 20 HD photos as one album (repeat same query for the next 20)"],
     ["{p}pin video <query>", "Send up to 3 Pinterest videos (direct MP4) as an album"],
-    ["{p}pin <url | pin-id>", "Download a pin image, video, carousel, or resolve pin.it links (also works on reply)"],
     ["{p}pin stalk <user | url>", "Show user profile stats, monthly views, avatar, and top boards (or {p}pin @user)"],
     ["{p}pin userpins <user> [created]", "Send up to 10 saved or created pins from a user as an album"],
     ["{p}pin board <url>", "Inspect a board and send up to 10 pins as an album"],
@@ -570,9 +563,10 @@ yuzuken.meta = {
     ["{p}pin suggest <term>", "Show Pinterest search autocomplete suggestions"]
   ],
   examples: [
+    "{p}pin dl https://pin.it/example",
+    "{p}pin https://pin.it/example",
     "{p}pin minimal wallpaper",
     "{p}pin video anime edit",
-    "{p}pin https://pin.it/example",
     "{p}pin @pinterest",
     "{p}pin board https://www.pinterest.com/pinterest/official-news/",
     "{p}pin users anime",
