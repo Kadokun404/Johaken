@@ -271,6 +271,20 @@ export async function askGeminiWeb(prompt, prevSession = "") {
   }
 }
 
+const GEMINI_REFUSAL_PATTERNS = [
+  /\bI(?:'m| am) having a hard time fulfilling your request\b/i,
+  /\bI encountered an error doing what you asked\b/i,
+  /\bSomething went wrong\b/i,
+  /\bI(?:'m| am) unable to (?:help|assist|process|fulfill) (?:with )?that right now\b/i,
+  /\bCould you try again\b/i
+];
+
+export function isGeminiWebRefusal(text) {
+  const clean = String(text || "").trim();
+  if (!clean || clean.length > 260) return false;
+  return GEMINI_REFUSAL_PATTERNS.some((re) => re.test(clean));
+}
+
 export class LlmAdapter {
   #config;
   #memory;
@@ -352,7 +366,17 @@ export class LlmAdapter {
     const active = this.provider;
     if (active === "gemini-web") {
       const input = sys ? `${sys}\n\n${clean}` : clean;
-      const { response } = await this.#webAsk(input, "");
+      let { response } = await this.#webAsk(input, "");
+      if (sys && isGeminiWebRefusal(response)) {
+        try {
+          const retried = await this.#webAsk(clean, "");
+          if (retried?.response && !isGeminiWebRefusal(retried.response)) {
+            response = retried.response;
+          }
+        } catch {
+          // Keep original response if retry errors
+        }
+      }
       return { provider: active, reply: response };
     }
 
@@ -371,9 +395,22 @@ export class LlmAdapter {
     if (active === "gemini-web") {
       const prev = this.#memory.getSession?.(userId) || "";
       const sys = String(this.#config.llm.systemPrompt || "").trim();
-      const input = !prev && sys ? `[System: ${sys}]\n\n${clean}` : clean;
-      const { response, session } = await this.#webAsk(input, prev);
-      if (session) await this.#memory.setSession?.(userId, session);
+      const input = !prev && sys ? `${sys}\n\n${clean}` : clean;
+      let { response, session } = await this.#webAsk(input, prev);
+      if (isGeminiWebRefusal(response)) {
+        try {
+          const retried = await this.#webAsk(clean, "");
+          if (retried?.response && !isGeminiWebRefusal(retried.response)) {
+            response = retried.response;
+            session = retried.session;
+          }
+        } catch {
+          // Keep original response if retry errors
+        }
+      }
+      if (session && !isGeminiWebRefusal(response)) {
+        await this.#memory.setSession?.(userId, session);
+      }
       return { provider: active, reply: response, session };
     }
 

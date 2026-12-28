@@ -247,7 +247,16 @@ export function makeInMemoryStore(config = {}) {
         const jid = key?.remoteJid;
         const id = key?.id;
         if (!jid || !id || !messages[jid] || !update) continue;
-        messages[jid].update(id, update);
+        const existing = messages[jid].get(id);
+        if (existing?.message && update.message === null && !existing.deletedMessage) {
+          messages[jid].update(id, {
+            ...update,
+            deletedMessage: existing.message,
+            deletedKey: existing.key
+          });
+        } else {
+          messages[jid].update(id, update);
+        }
       }
     });
 

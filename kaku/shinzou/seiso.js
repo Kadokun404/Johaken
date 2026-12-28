@@ -29,6 +29,7 @@ export async function collectGarbage(
     thumbs: 0,
     media: 0,
     viewOnce: 0,
+    antiDelete: 0,
     sharpFlushed: false
   };
 
@@ -66,6 +67,9 @@ export async function collectGarbage(
 
   if (typeof runtime?.adapters?.viewOnce?.prune === "function") {
     pruned.viewOnce = (await runtime.adapters.viewOnce.prune()) || 0;
+  }
+  if (typeof runtime?.adapters?.antiDelete?.prune === "function") {
+    pruned.antiDelete = runtime.adapters.antiDelete.prune() || 0;
   }
 
   pruned.sharpFlushed = flushSharpCache();

@@ -42,7 +42,7 @@ switch at runtime with `.style mode <ad|footer|card|plain>` or `.reply custom -a
 - `card` — `extendedTextMessage` link preview card with plain fallback.
 - `plain` — clean plain text message.
 
-## commands (39)
+## commands (42)
 
 | category | id | aliases | note |
 | :--- | :--- | :--- | :--- |
@@ -67,9 +67,11 @@ switch at runtime with `.style mode <ad|footer|card|plain>` or `.reply custom -a
 | `tools` | `media.tourl` | `tourl`, `upload` | upload media/files to direct URL with Copy URL button |
 | `tools` | `tools.lens` | `lens`, `googlelens`, `glens` | 5-card visual search carousel (thumbnails + Copy) & Google Lens link |
 | `tools` | `tools.fetch` | `f`, `fetch` | fetch URL (arg or reply) and respond by type (image/video/audio/JSON/text/file) |
+| `tools` | `tools.form` | `form`, `survey` | native interactive multi-step forms (`demo`, `feedback`, `poll`, `order`, inline builder, or `-j` JSON) |
 | `group` | `room.join` | `join` | join via invite link + approval tracker |
 | `group` | `room.greet` | `welcome`, `greet` | join/leave templates |
 | `group` | `room.nolink` | `antilink`, `nolink` | delete default, optional 3-strike auto-kick / kick / warn |
+| `group` | `room.antidelete` | `antidel`, `antidelete`, `ad` | recover & repost deleted text and media messages (per-chat or global) |
 | `group` | `room.manage` | `room`, `group`, `hidetag`, `tagall`, `kick`, `promote`, `demote` | room moderation |
 | `owner` | `root.prefix` | `prefix` | owner multi-prefix + bypass prefix; users require default `.` |
 | `owner` | `root.mode` | `self`, `public`, `lock`, `unlock`, `mode` | persistent self/public & lock/unlock (no-prefix) |
@@ -79,6 +81,7 @@ switch at runtime with `.style mode <ad|footer|card|plain>` or `.reply custom -a
 | `owner` | `root.file` | `file`, `files`, `fs`, `fm` | root file manager (`ls`, `cat`, `get`, `add`/`-a`, `replace`/`-r`, `mv`/`rename`, `cp`, `mkdir`, `del`/`-d` → `archive/`, `archive`, `restore`, `empty`) |
 | `owner` | `root.style` | `style`, `theme` | surface mode, menu thumbnail (`style thumb`), & preview metadata |
 | `owner` | `root.git` | `git` | git manager (`status`, `pull` with auto PM2 restart reply, `pull -n/-f`, `fetch`, `log`, `diff`, `branch`, `push`) |
+| `owner` | `root.swgc` | `swgc`, `upswgc`, `uoswgc` | upload WhatsApp group status (colored text, image, video, VN, sticker), supports invite links (hidden from menu) |
 | `owner` | `root.code` | `gc`, `getcode` | inspect/export/resend any replied message (`-r [jid]`, `-f` JSON file, `-t` raw JSON, `-h`) |
 | `owner` | `root.run` | `run` | execute JSON relay payloads or JS/eval code from reply, `.json`/`.js` file, or inline |
 | `owner` | `root.sys` | `$`, `!`, `!!`, `eval` | owner shell exec and sync/async eval (hidden from menu) |

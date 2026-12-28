@@ -10,6 +10,12 @@ import {
 } from "#tsushin/yoshiki.js";
 import { attachSocketWrappers } from "#tsushin/sen.js";
 import { computeRelayNodes, isRelayOrSendJson, reviveRelayPayload } from "#tsushin/chukei.js";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { createDirs } from "#settei/michi.js";
+import { YuzukenRuntime } from "#kaku/shinzou.js";
+import { FORM_PRESETS, parseFormInput } from "#waza/baitai/yoshiki.js";
 import { decodeAction } from "#tsushin/kaidoku.js";
 
 const SAMPLE_SNIPPET = {
@@ -297,4 +303,119 @@ test("attachSocketWrappers intercepts interactive.form on sendMessage and relays
   assert.ok(res.messageTimestamp > 0);
   assert.equal(stored.length, 1);
   assert.equal(cacheMap.has(`6280000000001@s.whatsapp.net:${res.key.id}`), true);
+});
+
+test("parseFormInput builds presets, shorthand, and multi-step forms with flags", () => {
+  assert.equal(parseFormInput("").kind, "help");
+  assert.equal(parseFormInput("-h").kind, "help");
+
+  for (const key of Object.keys(FORM_PRESETS)) {
+    const out = parseFormInput(key);
+    assert.equal(out.kind, "interactive");
+    assert.ok(out.interactive.form.steps.length >= 1);
+  }
+  assert.equal(parseFormInput("vote").interactive.header.title, "Schedule Poll");
+
+  const quick = parseFormInput("--multi --custom --header \"Quick\" --footer \"Bot\" Pick tags | *Design, Code, Ops");
+  assert.equal(quick.interactive.header.title, "Quick");
+  assert.equal(quick.interactive.footer, "Bot");
+  assert.equal(quick.interactive.body, "Pick tags");
+  assert.equal(quick.interactive.form.button, "Choose");
+  assert.equal(quick.interactive.form.steps[0].multiple, true);
+  assert.equal(quick.interactive.form.steps[0].allowCustomAnswer, true);
+  assert.deepEqual(quick.interactive.form.steps[0].default, ["design"]);
+
+  const multi = parseFormInput("Order | Start | pills:Item: *Tea, Coffee ;; text:Details: Name*, Note");
+  assert.equal(multi.interactive.form.button, "Start");
+  assert.equal(multi.interactive.form.steps.length, 2);
+  assert.equal(multi.interactive.form.steps[0].type, "pills");
+  assert.equal(multi.interactive.form.steps[0].default, "tea");
+  assert.equal(multi.interactive.form.steps[1].type, "text");
+  assert.equal(multi.interactive.form.steps[1].fields[0].required, true);
+  assert.equal(multi.interactive.form.steps[1].fields[1].required, undefined);
+});
+
+test("waza/baitai/yoshiki.js executes .form demo, inline builder, and -j JSON through wrapped socket", async () => {
+  const rootDir = path.resolve(import.meta.dirname, "..", "..");
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yuzuken-form-"));
+  const base = createDirs(rootDir);
+  const runtime = new YuzukenRuntime({
+    rootDir,
+    dirsOverride: {
+      ...base,
+      data: tmp,
+      auth: path.join(tmp, "ninsho"),
+      db: path.join(tmp, "tana"),
+      cache: path.join(tmp, "ichiji"),
+      viewOnceCache: path.join(tmp, "ichiji", "viewonce"),
+      trash: path.join(tmp, "gomi"),
+      pairingFile: path.join(tmp, "tsunagi.txt"),
+      botModeFile: path.join(tmp, "jotai.json"),
+      lockFile: path.join(tmp, "fuin.json"),
+      customThumbFile: path.join(tmp, "monsho.jpg"),
+      backups: path.join(tmp, "hokan")
+    },
+    env: {
+      ...process.env,
+      YUZUKEN_DRY_RUN: "1",
+      DISPLAY_MODE: "footer",
+      SELF_MODE: "0",
+      OWNER_NUMBERS: "6280000000001",
+      LOG_LEVEL: "error"
+    }
+  });
+  await runtime.init();
+
+  const relayed = [];
+  const sock = attachSocketWrappers(
+    {
+      user: { id: "15550001234:1@s.whatsapp.net", lid: "100000000000001:1@lid", name: "Yuzuken" },
+      async sendMessage(jid, content, opts) {
+        return { key: { id: opts.messageId, remoteJid: jid, fromMe: true }, content };
+      },
+      async relayMessage(jid, message, opts) {
+        relayed.push({ jid, message, opts });
+        return opts.messageId;
+      }
+    },
+    { store: runtime.store, caches: runtime.stores.caches }
+  );
+  const emit = (text) =>
+    runtime.ingest(
+      {
+        key: { id: `FM-${Date.now()}-${Math.random()}`, remoteJid: "6280000000001@s.whatsapp.net", fromMe: false },
+        message: { conversation: text }
+      },
+      sock
+    );
+
+  try {
+    await emit(".form demo");
+    assert.equal(isFormInteractiveMessage(relayed.at(-1)?.message), true);
+    assert.deepEqual(relayed.at(-1)?.opts?.additionalNodes, [FORM_BIZ_NODE]);
+
+    await emit(".form Lunch? | *Ramen, Sushi");
+    const lunchParams = JSON.parse(
+      relayed.at(-1)?.message?.interactiveMessage?.nativeFlowMessage?.messageParamsJson
+    );
+    assert.equal(lunchParams.payload.data.components[1].options.length, 2);
+    assert.equal(lunchParams.payload.data.components[1].default_id, "ramen");
+
+    await emit(`.form -j ${JSON.stringify(SAMPLE_SNIPPET)}`);
+    assert.equal(isFormInteractiveMessage(relayed.at(-1)?.message), true);
+    assert.equal(relayed.at(-1)?.message?.interactiveMessage?.body?.text, "When should we deliver?");
+  } finally {
+    runtime.stop();
+    await Promise.all([
+      runtime.stores.people.flush(),
+      runtime.stores.threads.flush(),
+      runtime.stores.rooms.store.flush(),
+      runtime.stores.aiMemory.store.flush(),
+      runtime.stores.viewOnce.flush(),
+      runtime.stores.antiDelete.flush(),
+      runtime.stores.botMode.flush(),
+      runtime.stores.botLock.flush()
+    ]);
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
 });

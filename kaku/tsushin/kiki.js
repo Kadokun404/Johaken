@@ -1,6 +1,7 @@
 import { areJidsSameUser, isJidGroup } from "baileys";
 import { isSelfFrame, phoneDigits } from "#tsushin/kaidoku.js";
 import { LruCache } from "#kura/kioku.js";
+import { extractRevokeFromProtocol } from "#hashi/keshi.js";
 
 export const DELETE_REACTION_EMOJI = "❌";
 
@@ -193,11 +194,31 @@ export function bindEvents(runtime, client) {
       }
     }
 
+    if (events["messages.update"] && runtime.adapters?.antiDelete) {
+      try {
+        await runtime.adapters.antiDelete.handleUpdates(events["messages.update"], sock, {
+          recentDeletes
+        });
+      } catch (err) {
+        runtime.log.warn(`antidelete update error: ${err.message}`);
+      }
+    }
+
     if (events["messages.upsert"]) {
       const { messages = [], type } = events["messages.upsert"];
       if (type !== "notify" && type !== "append") return;
       for (const rawMessage of messages) {
         if (!rawMessage?.key?.remoteJid) continue;
+        if (runtime.adapters?.antiDelete && extractRevokeFromProtocol(rawMessage)) {
+          try {
+            await runtime.adapters.antiDelete.handleProtocolRevoke(rawMessage, sock, {
+              recentDeletes
+            });
+          } catch (err) {
+            runtime.log.warn(`antidelete protocol error: ${err.message}`);
+          }
+          continue;
+        }
         if (rawMessage.key.id) {
           runtime.store?.upsertMessage?.(rawMessage);
           runtime.stores.caches.messages.set(`${rawMessage.key.remoteJid}:${rawMessage.key.id}`, rawMessage);

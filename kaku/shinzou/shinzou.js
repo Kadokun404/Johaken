@@ -19,6 +19,7 @@ import { RoomOps } from "#hashi/heya.js";
 import { PendingJoinTracker } from "#hashi/machi.js";
 import { BackupAdapter } from "#hashi/hokan.js";
 import { ViewOnceAdapter } from "#hashi/ichido.js";
+import { AntiDeleteAdapter } from "#hashi/keshi.js";
 import * as webpAdapter from "#hashi/harigami.js";
 import * as audioAdapter from "#hashi/oto.js";
 
@@ -91,6 +92,14 @@ export class YuzukenRuntime {
     });
     await viewOnce.init();
 
+    const antiDelete = new AntiDeleteAdapter({
+      store: this.stores.antiDelete,
+      stores: this.stores,
+      waStore: this.store,
+      config: this.config,
+      log: this.log.child("antidel")
+    });
+
     this.adapters = {
       llm,
       youtube,
@@ -99,6 +108,7 @@ export class YuzukenRuntime {
       pendingJoin,
       backup,
       viewOnce,
+      antiDelete,
       webp: webpAdapter,
       audio: audioAdapter
     };

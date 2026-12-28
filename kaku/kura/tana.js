@@ -610,7 +610,7 @@ function buildBotLockStore(store) {
   };
 }
 
-function buildViewOnceStore(store) {
+function buildChatToggleStore(store) {
   const get = () => {
     const d = store.get();
     return {
@@ -673,6 +673,7 @@ export async function createStores(dirs, config) {
     rebootMark: new DiskJson(path.join(dirs.db, "saikido.json"), { jid: null, quoted: null, text: null, at: null }),
     pendingJoins: new DiskJson(path.join(dirs.db, "machi.json"), { items: {} }),
     viewOnce: new DiskJson(path.join(dirs.db, "ichido.json"), { global: false, chats: {} }),
+    antiDelete: new DiskJson(path.join(dirs.db, "keshi.json"), { global: false, chats: {} }),
     botMode: new DiskJson(dirs.botModeFile || path.join(dirs.data, "jotai.json"), {
       isPublic: defaultPublic,
       updatedAt: null,
@@ -698,7 +699,8 @@ export async function createStores(dirs, config) {
     aiMemory: buildAiMemoryStore(rawStores.aiMemory),
     rebootMark: buildRebootMarkStore(rawStores.rebootMark),
     pendingJoins: buildPendingJoinsStore(rawStores.pendingJoins),
-    viewOnce: buildViewOnceStore(rawStores.viewOnce),
+    viewOnce: buildChatToggleStore(rawStores.viewOnce),
+    antiDelete: buildChatToggleStore(rawStores.antiDelete),
     botMode: buildBotModeStore(rawStores.botMode, defaultPublic),
     botLock: buildBotLockStore(rawStores.botLock),
     caches: {

@@ -50,7 +50,7 @@ export function readConfig(env = process.env) {
       openAiModel: env.AI_MODEL?.trim() || "gpt-4o-mini",
       systemPrompt:
         env.AI_SYSTEM_PROMPT?.trim() ||
-        `You are ${botName}, a concise, calm, minimalist English WhatsApp assistant built by Johaken.`
+        `You are ${botName}, a concise, calm, helpful WhatsApp assistant built by Johaken. Reply naturally in the user's language.`
     },
     media: {
       maxVideoBytes: 64 * 1024 * 1024,

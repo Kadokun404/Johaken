@@ -10,6 +10,7 @@ import {
   buildRichAiPayload,
   extractWebSources,
   formatWaMarkdown,
+  isGeminiWebRefusal,
   isValidWebSession
 } from "#hashi/chie.js";
 import { cleanTextForTts, splitTextIntoChunks } from "#hashi/koe.js";
@@ -122,10 +123,11 @@ test("LlmAdapter keyless gemini-web manages session lifecycle and legacy import 
     assert.equal(llm.provider, "gemini-web");
     assert.equal(llm.hasSession("u1"), false);
 
-    // First turn prepends system prompt
+    // First turn prepends system prompt cleanly without [System: ...] brackets
     const r1 = await llm.ask("u1", "hi");
     assert.equal(r1.reply, "reply-1");
-    assert.match(calls[0].prompt, /\[System: Be concise and calm\.\]/);
+    assert.equal(calls[0].prompt, "Be concise and calm.\n\nhi");
+    assert.doesNotMatch(calls[0].prompt, /\[System:/);
     assert.equal(calls[0].prev, "");
     assert.equal(llm.hasSession("u1"), true);
 
@@ -158,6 +160,57 @@ test("LlmAdapter keyless gemini-web manages session lifecycle and legacy import 
     assert.equal(stores.aiMemory.getSession("u1"), beforeSess);
     assert.equal(llm.hasSession("u2"), false);
 
+    await stores.aiMemory.store.flush();
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("isGeminiWebRefusal detects canned refusals and LlmAdapter retries cleanly without poisoning sessions", async () => {
+  assert.equal(isGeminiWebRefusal("I'm having a hard time fulfilling your request. Can I help with something else?"), true);
+  assert.equal(isGeminiWebRefusal("I encountered an error doing what you asked. Could you try again?"), true);
+  assert.equal(isGeminiWebRefusal("Something went wrong."), true);
+  assert.equal(isGeminiWebRefusal("I'm unable to assist with that right now."), true);
+  assert.equal(isGeminiWebRefusal(""), false);
+  assert.equal(isGeminiWebRefusal("Here is the fix: Something went wrong. " + "details ".repeat(40)), false);
+
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yuzuken-ai-refusal-"));
+  try {
+    const stores = await createStores(createDirs(tmp), {
+      displayMode: "footer",
+      link: { title: "Yuzuken", description: "test", url: "https://yuzuken.dev" }
+    });
+    const retryCalls = [];
+    const cleanToken = makeToken("SID=clean", ["ok1"]);
+    const llmRetry = new LlmAdapter({
+      config: { llm: { geminiKey: "", openAiKey: "", systemPrompt: "Helpful assistant." } },
+      aiMemory: stores.aiMemory,
+      webAsk: async (prompt, prev) => {
+        retryCalls.push({ prompt, prev });
+        if (retryCalls.length === 1) {
+          return { response: "I'm having a hard time fulfilling your request.", session: makeToken("SID=bad", ["b1"]) };
+        }
+        return { response: "Halo! Ada yang bisa dibantu?", session: cleanToken };
+      }
+    });
+    const res = await llmRetry.ask("u-retry", "halo");
+    assert.equal(res.reply, "Halo! Ada yang bisa dibantu?");
+    assert.equal(retryCalls.length, 2);
+    assert.equal(retryCalls[1].prompt, "halo");
+    assert.equal(retryCalls[1].prev, "");
+    assert.equal(stores.aiMemory.getSession("u-retry"), cleanToken);
+
+    // Double refusal must not persist poisoned session
+    const llmBad = new LlmAdapter({
+      config: { llm: { geminiKey: "", openAiKey: "", systemPrompt: "Helpful assistant." } },
+      aiMemory: stores.aiMemory,
+      webAsk: async () => ({
+        response: "I encountered an error doing what you asked.",
+        session: makeToken("SID=poison", ["p1"])
+      })
+    });
+    await llmBad.ask("u-bad", "test");
+    assert.equal(stores.aiMemory.getSession("u-bad"), "");
     await stores.aiMemory.store.flush();
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
