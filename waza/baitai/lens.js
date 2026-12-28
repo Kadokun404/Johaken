@@ -35,9 +35,15 @@ async function fetchCardImage(url) {
   }
 }
 
-async function sendResultsCarousel(frame, results, { googleLensUrl = null, sourceLabel = "Image" } = {}) {
+async function sendResultsCarousel(
+  frame,
+  results,
+  { googleLensUrl = null, tags = [], sourceLabel = "Image" } = {}
+) {
   const { sock, jid, rawMessage } = frame;
   const top = results.slice(0, MAX_RESULTS);
+  const tagLine =
+    Array.isArray(tags) && tags.length ? `Tags: ${tags.slice(0, 3).join(", ")}` : "";
 
   if (top.length && typeof sock.relayMessage === "function" && typeof sock.waUploadToServer === "function") {
     try {
@@ -88,9 +94,10 @@ async function sendResultsCarousel(frame, results, { googleLensUrl = null, sourc
         })
       );
 
-      const headerFooter = googleLensUrl
-        ? `Source: ${sourceLabel} · ${top.length} results\nLens: ${googleLensUrl}`
-        : `Source: ${sourceLabel} · ${top.length} results`;
+      const footerLines = [`Source: ${sourceLabel} · ${top.length} results`];
+      if (tagLine) footerLines.push(tagLine);
+      if (googleLensUrl) footerLines.push(`Lens: ${googleLensUrl}`);
+      const headerFooter = footerLines.join("\n");
 
       const ctxInfo = quoteInfo(rawMessage);
       return await sock.relayMessage(
@@ -118,6 +125,7 @@ async function sendResultsCarousel(frame, results, { googleLensUrl = null, sourc
     (item, idx) => `${idx + 1}. ${item.title || "Match"}${item.domain ? ` (${item.domain})` : ""}\n   ${item.url}`
   );
   const footerParts = [];
+  if (tagLine) footerParts.push(tagLine);
   if (lines.length) footerParts.push(lines.join("\n"));
   if (googleLensUrl) footerParts.push(`Google Lens:\n${googleLensUrl}`);
   const footer = footerParts.join("\n\n") || "No results found.";
@@ -137,8 +145,13 @@ async function sendResultsCarousel(frame, results, { googleLensUrl = null, sourc
   return sheet.send(`Google Lens\n\n${footer}`);
 }
 
+const findUrl = (s) =>
+  (String(s || "").match(/https?:\/\/[^\s"'<>]+/i)?.[0] || "").replace(/[.,;:!?)\]"'”]+$/, "");
+
 const yuzuken = async (frame) => {
-  const urlArg = frame.args.find((a) => URL_RE.test(String(a || "").trim()));
+  const urlArg =
+    frame.args.find((a) => URL_RE.test(String(a || "").trim())) ||
+    findUrl(frame.quoted?.text);
   const picked = frame.pickMedia(MEDIA_KINDS);
 
   if (!picked && !urlArg) {
@@ -178,6 +191,7 @@ const yuzuken = async (frame) => {
       });
       await sendResultsCarousel(frame, data.results, {
         googleLensUrl: data.googleLensUrl,
+        tags: data.tags || [],
         sourceLabel: `${tone.title(prepared.sourceKind)} (${prepared.width}x${prepared.height})`
       });
       await frame.react("✅").catch(() => {});
@@ -192,6 +206,7 @@ const yuzuken = async (frame) => {
     const data = await searchLens(urlArg, { limit: MAX_RESULTS });
     await sendResultsCarousel(frame, data.results, {
       googleLensUrl: data.googleLensUrl,
+      tags: data.tags || [],
       sourceLabel: "URL"
     });
     await frame.react("✅").catch(() => {});
@@ -210,7 +225,7 @@ yuzuken.meta = {
   category: "tools",
   usage: "{p}lens [image-url] (reply or caption image/sticker/video)",
   guide: [
-    ["{p}lens", "Reply to or caption an image, sticker, or video"],
+    ["{p}lens", "Reply to or caption an image, sticker, video, or message with an image URL"],
     ["{p}lens <image-url>", "Search an image URL and return 5 visual matches"]
   ],
   examples: ["{p}lens", "{p}lens https://example.com/photo.jpg"]

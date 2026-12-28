@@ -7,9 +7,9 @@ import { loadSharp } from "#hashi/harigami.js";
 import {
   DEFAULT_HEADERS,
   LENS_ORIGIN,
-  BING_KNOWLEDGE_URL,
+  YANDEX_ORIGIN,
   parseLensRedirect,
-  parseBingKnowledge,
+  parseYandexVisualSearch,
   lensByBuffer,
   lensByUrl,
   visualSearchByBuffer,
@@ -79,9 +79,9 @@ export async function prepareLensImage(buffer, kind = "imageMessage") {
 export {
   DEFAULT_HEADERS,
   LENS_ORIGIN,
-  BING_KNOWLEDGE_URL,
+  YANDEX_ORIGIN,
   parseLensRedirect,
-  parseBingKnowledge,
+  parseYandexVisualSearch,
   lensByBuffer,
   lensByUrl,
   visualSearchByBuffer,
