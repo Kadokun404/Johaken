@@ -1,7 +1,10 @@
+import crypto from "node:crypto";
 import { tone } from "#hyomen/hibiki.js";
 import { detectFileType } from "#hashi/shurui.js";
+import { LruCache } from "#kura/kioku.js";
 
-const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const UPLOAD_ENDPOINT = "https://cloud.kadokun.tech/api/upload";
+const UA = "Yuzuken/1.0 (+https://cloud.kadokun.tech)";
 const MEDIA_KINDS = new Set([
   "imageMessage",
   "videoMessage",
@@ -10,7 +13,13 @@ const MEDIA_KINDS = new Set([
   "documentMessage"
 ]);
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
-const TIMEOUT_MS = 20_000;
+const TIMEOUT_MS = 30_000;
+
+const uploadCache = new LruCache(100, 60 * 60 * 1000);
+
+export function clearUploadCache() {
+  uploadCache.clear();
+}
 
 const DEFAULT_META = {
   imageMessage: { fileName: "image.jpg", mimetype: "image/jpeg" },
@@ -19,6 +28,13 @@ const DEFAULT_META = {
   stickerMessage: { fileName: "sticker.webp", mimetype: "image/webp" },
   documentMessage: { fileName: "file.bin", mimetype: "application/octet-stream" }
 };
+
+const EXPIRE_PRESETS = Object.freeze({
+  "1h": { sec: "3600", label: "1h" },
+  "1d": { sec: "86400", label: "1d" },
+  "7d": { sec: "604800", label: "7d" },
+  "30d": { sec: "2592000", label: "30d" }
+});
 
 function declaredLength(node) {
   const raw = node?.fileLength;
@@ -30,7 +46,7 @@ function declaredLength(node) {
   return Number(raw) || 0;
 }
 
-async function resolveMeta(buf, kind, node) {
+function resolveMeta(buf, kind, node) {
   const fallback = DEFAULT_META[kind] || DEFAULT_META.documentMessage;
   const declaredMime = String(node?.mimetype || "").split(";")[0].trim().toLowerCase();
   const declaredName = String(node?.fileName || "").trim();
@@ -55,87 +71,55 @@ async function resolveMeta(buf, kind, node) {
   return { fileName, mimetype };
 }
 
-const PROVIDERS = {
-  async quax(buf, fileName, mimetype) {
-    const fd = new FormData();
-    fd.append("files[]", new Blob([buf], { type: mimetype }), fileName);
-    const res = await fetch("https://qu.ax/upload.php?expiry=-1", {
-      method: "POST",
-      headers: { "User-Agent": UA },
-      body: fd,
-      signal: AbortSignal.timeout(TIMEOUT_MS)
-    });
-    const json = await res.json().catch(() => null);
-    const url = json?.files?.[0]?.url;
-    if (!res.ok || !url || !/^https?:\/\//.test(url)) {
-      throw new Error(json?.errors?.[0]?.message || json?.message || `HTTP ${res.status}`);
-    }
-    return { url, host: "qu.ax", expiry: "Permanent" };
-  },
-
-  async pomf(buf, fileName, mimetype) {
-    const fd = new FormData();
-    fd.append("files[]", new Blob([buf], { type: mimetype }), fileName);
-    const res = await fetch("https://pomf2.lain.la/upload.php", {
-      method: "POST",
-      headers: { "User-Agent": UA },
-      body: fd,
-      signal: AbortSignal.timeout(TIMEOUT_MS)
-    });
-    const json = await res.json().catch(() => null);
-    const url = json?.files?.[0]?.url;
-    if (!res.ok || !url || !/^https?:\/\//.test(url)) {
-      throw new Error(json?.description || `HTTP ${res.status}`);
-    }
-    return { url, host: "pomf2.lain.la", expiry: "Permanent" };
-  },
-
-  async tmp(buf, fileName, mimetype) {
-    const fd = new FormData();
-    fd.append("file", new Blob([buf], { type: mimetype }), fileName);
-    const res = await fetch("https://tmpfiles.org/api/v1/upload", {
-      method: "POST",
-      headers: { "User-Agent": UA },
-      body: fd,
-      signal: AbortSignal.timeout(TIMEOUT_MS)
-    });
-    const json = await res.json().catch(() => null);
-    const rawUrl = json?.data?.url;
-    if (!res.ok || !rawUrl || !/^https?:\/\//.test(rawUrl)) {
-      throw new Error(json?.message || `HTTP ${res.status}`);
-    }
-    const url = rawUrl.replace(/^https?:\/\/tmpfiles\.org\/(?!dl\/)/i, "https://tmpfiles.org/dl/");
-    return { url, host: "tmpfiles.org", expiry: "60 min" };
-  }
-};
-
-function parseHost(args) {
+function parseExpire(args) {
   for (const raw of args) {
     const tok = String(raw || "").toLowerCase();
-    if (tok === "quax" || tok === "qu.ax") return "quax";
-    if (tok === "pomf" || tok === "pomf2" || tok === "pomf2.lain.la") return "pomf";
-    if (tok === "tmp" || tok === "temp" || tok === "tmpfiles") return "tmp";
+    if (EXPIRE_PRESETS[tok]) return EXPIRE_PRESETS[tok];
   }
-  return "";
+  return { sec: "0", label: "Permanent" };
 }
 
-async function uploadBuffer(buf, fileName, mimetype, preferredHost = "") {
-  const order = preferredHost ? [preferredHost] : ["quax", "pomf", "tmp"];
-  const errors = [];
-  for (const name of order) {
-    try {
-      return await PROVIDERS[name](buf, fileName, mimetype);
-    } catch (err) {
-      errors.push(`${name}: ${err?.message || err}`);
-    }
+async function uploadBuffer(buf, fileName, mimetype, expire = { sec: "0", label: "Permanent" }) {
+  const hash = crypto.createHash("sha256").update(buf).digest("hex");
+  const cacheKey = `${hash}:${expire.sec}`;
+  const cached = uploadCache.get(cacheKey);
+  if (cached) {
+    return { ...cached, cached: true };
   }
-  throw new Error(`Upload failed (${errors.join(" · ")})`);
+
+  const res = await fetch(UPLOAD_ENDPOINT, {
+    method: "POST",
+    headers: {
+      "User-Agent": UA,
+      "Content-Type": mimetype || "application/octet-stream",
+      "x-filename": encodeURIComponent(fileName || "file").slice(-900),
+      "x-expire": expire.sec
+    },
+    body: buf,
+    signal: AbortSignal.timeout(TIMEOUT_MS)
+  });
+
+  const json = await res.json().catch(() => null);
+  const url = json?.url;
+  if (!res.ok || !url || !/^https?:\/\//.test(url)) {
+    throw new Error(json?.error || json?.message || `HTTP ${res.status}`);
+  }
+
+  const result = {
+    url,
+    host: "cloud.kadokun.tech",
+    storage: json.storage || "cloud",
+    expiry: expire.label,
+    cached: false
+  };
+  uploadCache.set(cacheKey, result);
+  return result;
 }
 
 const yuzuken = async (frame) => {
   const argsLow = frame.args.map((a) => String(a || "").toLowerCase());
   const plain = argsLow.includes("-t");
-  const preferred = parseHost(argsLow);
+  const expire = parseExpire(argsLow);
 
   let buf = null;
   let fileName = "";
@@ -170,22 +154,23 @@ const yuzuken = async (frame) => {
       await frame.react("❌").catch(() => {});
       return frame.err(`File exceeds ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MB limit.`);
     }
-    ({ fileName, mimetype } = await resolveMeta(buf, picked.kind, node));
+    ({ fileName, mimetype } = resolveMeta(buf, picked.kind, node));
   }
 
   if (!picked) await frame.react("⏳").catch(() => {});
 
   try {
-    const res = await uploadBuffer(buf, fileName, mimetype, preferred);
+    const res = await uploadBuffer(buf, fileName, mimetype, expire);
     if (plain) {
       await frame.plain(res.url);
     } else {
+      const hostNote = res.cached ? `${res.host} (${res.expiry} · cached)` : `${res.host} (${res.expiry})`;
       const footer = tone.pairs(
         [
           ["File", fileName],
           ["Type", mimetype],
           ["Size", tone.bytes(buf.length)],
-          ["Host", `${res.host} (${res.expiry})`]
+          ["Host", hostNote]
         ],
         6
       );
@@ -210,15 +195,15 @@ yuzuken.meta = {
   id: "media.tourl",
   name: "ToURL",
   cmd: ["tourl", "upload"],
-  desc: "Upload media or files to a direct URL with a Copy button",
+  desc: "Upload media or files to cloud.kadokun.tech with SHA-256 buffer cache",
   category: "tools",
-  usage: "{p}tourl [quax | pomf | tmp | -t]",
+  usage: "{p}tourl [1h | 1d | 7d | 30d | -t]",
   guide: [
     ["{p}tourl", "Reply to or caption any image, video, audio, sticker, document, or text"],
-    ["{p}tourl pomf / tmp", "Upload using a specific host (pomf2 or tmpfiles)"],
+    ["{p}tourl 1h / 1d / 7d / 30d", "Set file expiration (default: Permanent)"],
     ["{p}tourl -t", "Send plain URL text without buttons"]
   ],
-  examples: ["{p}tourl", "{p}tourl pomf", "{p}tourl -t"]
+  examples: ["{p}tourl", "{p}tourl 1d", "{p}tourl -t"]
 };
 yuzuken.policy = { cooldownMs: 3000 };
 

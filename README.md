@@ -64,7 +64,7 @@ switch at runtime with `.style mode <ad|footer|card|plain>` or `.reply custom -a
 | `media` | `media.viewonce` | `rvo`, `avo`, `antiviewonce`, `vv` | cache & reveal view-once media (manual reply or auto-reveal) |
 | `media` | `media.xhamster` | `xh`, `xhamster` | xhamster video metadata/streams (1080p HLS & direct MP4) or search |
 | `tools` | `media.cat` | `cat`, `readfile`, `viewdoc` | preview code/text with Copy button or resend docs/media natively |
-| `tools` | `media.tourl` | `tourl`, `upload` | upload media/files to direct URL with Copy URL button |
+| `tools` | `media.tourl` | `tourl`, `upload` | upload media/files to `cloud.kadokun.tech` with SHA-256 buffer cache & Copy button |
 | `tools` | `tools.lens` | `lens`, `googlelens`, `glens` | 5-card visual search carousel (thumbnails + Copy) & Google Lens link |
 | `tools` | `tools.fetch` | `f`, `fetch` | fetch URL (arg or reply) and respond by type (image/video/audio/JSON/text/file) |
 | `tools` | `tools.form` | `form`, `survey` | native interactive multi-step forms (`demo`, `feedback`, `poll`, `order`, inline builder, or `-j` JSON) |
