@@ -474,7 +474,12 @@ export class PaymentAdapter {
         quoteRaw ? { quoted: quoteRaw } : {}
       );
       await sendSurface(
-        { ...frame, jid: destJid, rawMessage: card || quoteRaw || frame.rawMessage },
+        {
+          sock,
+          runtime: frame.runtime,
+          jid: destJid,
+          rawMessage: card || quoteRaw || frame.rawMessage
+        },
         {
           head: "Panduan Scan QRIS",
           footer: guideLines.join("\n"),
@@ -531,7 +536,8 @@ export class PaymentAdapter {
     const { sock } = frame;
     const targetJid = session.jid;
     const targetFrame = {
-      ...frame,
+      sock,
+      runtime: frame.runtime,
       jid: targetJid,
       rawMessage: targetJid === frame.jid ? frame.rawMessage : null
     };
