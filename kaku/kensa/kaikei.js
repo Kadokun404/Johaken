@@ -32,7 +32,7 @@ test("parseItems and buildOrderForm handle itemized inputs and interactive form 
   const formPayload = buildOrderForm();
   assert.equal(formPayload.interactive.form.steps.length, 2);
   assert.equal(formPayload.interactive.form.steps[0].type, "pills");
-  assert.ok(formPayload.interactive.form.steps[0].options[0].followUps?.length);
+  assert.equal(formPayload.interactive.form.steps[0].options.length, 3);
   assert.equal(formPayload.interactive.form.steps[1].type, "text");
   assert.doesNotMatch(formPayload.interactive.footer, /Yuzuken/i);
   assert.match(formPayload.interactive.footer, /Pilih barang/i);
@@ -147,7 +147,7 @@ test("pay plugin sends interactive order form, handles form submission, sends fo
             contextInfo: { stanzaId: formMsgId },
             nativeFlowResponseMessage: {
               name: "form_message",
-              paramsJson: JSON.stringify({ item: "nokos_wa", nokos_pkg: "nokos_my", qty: "2", amount: "" })
+              paramsJson: JSON.stringify({ item: "nokos_wa", qty: "2" })
             }
           }
         }
@@ -161,13 +161,13 @@ test("pay plugin sends interactive order form, handles form submission, sends fo
     const qrMsg = sent.find((s) => Buffer.isBuffer(s.content?.image) && /GoPay QRIS/.test(s.content?.caption || ""));
     assert.ok(qrMsg, "QRIS image card should be sent");
     assert.equal(qrMsg.jid, OWNER_JID, "QRIS card must go to private DM");
-    assert.match(qrMsg.content.caption, /16\.001/);
+    assert.match(qrMsg.content.caption, /10\.001/);
 
     const guideRelay = relayed.find(
       (r) => r.jid === OWNER_JID && r.message?.interactiveMessage?.body?.text === "Panduan Scan QRIS"
     );
     assert.ok(guideRelay, "Footer-first scan guide must be sent to private DM");
-    assert.match(guideRelay.message.interactiveMessage.footer.text, /2× Nokos WhatsApp \(Malaysia\)/);
+    assert.match(guideRelay.message.interactiveMessage.footer.text, /2× Nokos WhatsApp/);
     assert.match(guideRelay.message.interactiveMessage.footer.text, /Panduan Bayar QRIS:/);
 
     const groupNotice = relayed.find(
@@ -177,7 +177,7 @@ test("pay plugin sends interactive order form, handles form submission, sends fo
 
     const createCall = apiCalls.find((c) => c.url.endsWith("/api/gopay/create"));
     assert.equal(createCall.headers["x-internal-token"], "secret-tok");
-    assert.equal(JSON.parse(createCall.body).amount, 16001);
+    assert.equal(JSON.parse(createCall.body).amount, 10001);
 
     const delCall = sent.find((s) => s.content?.delete && s.jid === OWNER_JID);
     assert.ok(delCall, "QRIS card should be deleted from DM after paid");

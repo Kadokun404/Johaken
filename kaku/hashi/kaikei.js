@@ -12,31 +12,9 @@ function resolvePrivateJid(frame) {
 }
 
 export const DEFAULT_CATALOG = Object.freeze([
-  Object.freeze({
-    id: "nokos_wa",
-    name: "Nokos WhatsApp",
-    price: 5000,
-    followUpId: "nokos_pkg",
-    followUpLabel: "Pilih Negara / Paket",
-    variants: Object.freeze([
-      Object.freeze({ id: "nokos_id", name: "Indonesia", price: 5000 }),
-      Object.freeze({ id: "nokos_my", name: "Malaysia", price: 8000 }),
-      Object.freeze({ id: "nokos_ru", name: "Russia", price: 10000 })
-    ])
-  }),
-  Object.freeze({
-    id: "service_wa",
-    name: "Service WhatsApp",
-    price: 15000,
-    followUpId: "service_pkg",
-    followUpLabel: "Pilih Layanan",
-    variants: Object.freeze([
-      Object.freeze({ id: "srv_fix", name: "Fix / Update", price: 15000 }),
-      Object.freeze({ id: "srv_plugin", name: "Custom Plugin", price: 25000 }),
-      Object.freeze({ id: "srv_setup", name: "Full Setup", price: 50000 })
-    ])
-  }),
-  Object.freeze({ id: "custom", name: "Custom Nominal", price: 0 })
+  Object.freeze({ id: "nokos_wa", name: "Nokos WhatsApp", price: 5000 }),
+  Object.freeze({ id: "nokos_tg", name: "Nokos Telegram", price: 5000 }),
+  Object.freeze({ id: "script_bot_wa", name: "Script Base Bot WA", price: 5000 })
 ]);
 
 export function rupiah(amount) {
@@ -95,7 +73,7 @@ export function buildOrderForm(catalog = DEFAULT_CATALOG) {
   const options = items.map((item) => {
     const opt = {
       id: item.id,
-      title: item.name
+      title: item.price > 0 ? `${item.name} · ${rupiah(item.price)}` : item.name
     };
     if (Array.isArray(item.variants) && item.variants.length && item.followUpId) {
       opt.followUps = [
@@ -117,7 +95,7 @@ export function buildOrderForm(catalog = DEFAULT_CATALOG) {
     interactive: {
       header: { title: "Order & QRIS Payment" },
       body: "GoPay QRIS",
-      footer: "Pilih barang & paket, lalu isi jumlah atau nominal pembayaran.",
+      footer: "Pilih barang dan isi jumlah pesanan untuk membuat QRIS.",
       form: {
         button: "Order",
         steps: [
@@ -129,12 +107,9 @@ export function buildOrderForm(catalog = DEFAULT_CATALOG) {
           },
           {
             type: "text",
-            label: "Jumlah & Nominal",
+            label: "Jumlah Pesanan",
             button: "Buat QRIS",
-            fields: [
-              { id: "qty", label: "Qty", default: "1" },
-              { id: "amount", label: "Nominal Custom (Rp, opsional)" }
-            ]
+            fields: [{ id: "qty", label: "Qty", default: "1" }]
           }
         ]
       }
