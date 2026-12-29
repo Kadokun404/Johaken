@@ -158,22 +158,22 @@ test("pay plugin sends interactive order form, handles form submission, sends fo
     // Wait briefly for background pollUntilDone to complete
     await new Promise((r) => setTimeout(r, 40));
 
-    const qrMsg = sent.find((s) => Buffer.isBuffer(s.content?.image) && /GoPay QRIS/.test(s.content?.caption || ""));
+    const qrMsg = sent.find((s) => Buffer.isBuffer(s.content?.image) && !s.content?.caption);
     assert.ok(qrMsg, "QRIS image card should be sent");
     assert.equal(qrMsg.jid, OWNER_JID, "QRIS card must go to private DM");
-    assert.match(qrMsg.content.caption, /10\.001/);
 
     const guideRelay = relayed.find(
-      (r) => r.jid === OWNER_JID && r.message?.interactiveMessage?.body?.text === "Panduan Scan QRIS"
+      (r) => r.jid === OWNER_JID && r.message?.interactiveMessage?.body?.text === "Scan QRIS"
     );
     assert.ok(guideRelay, "Footer-first scan guide must be sent to private DM");
     assert.match(guideRelay.message.interactiveMessage.footer.text, /2× Nokos WhatsApp/);
-    assert.match(guideRelay.message.interactiveMessage.footer.text, /Panduan Bayar QRIS:/);
+    assert.match(guideRelay.message.interactiveMessage.footer.text, /10\.001/);
+    assert.match(guideRelay.message.interactiveMessage.footer.text, /Panduan Bayar:/);
 
     const groupNotice = relayed.find(
-      (r) => r.jid === GROUP_JID && /private chat/i.test(r.message?.interactiveMessage?.footer?.text || "")
+      (r) => r.jid === GROUP_JID && /Silahkan scan QRIS di private chat/i.test(r.message?.interactiveMessage?.footer?.text || "")
     );
-    assert.ok(groupNotice, "Group should receive short footer notice about DM delivery");
+    assert.ok(groupNotice, "Group should receive footer notice to scan QRIS in private chat");
 
     const createCall = apiCalls.find((c) => c.url.endsWith("/api/gopay/create"));
     assert.equal(createCall.headers["x-internal-token"], "secret-tok");

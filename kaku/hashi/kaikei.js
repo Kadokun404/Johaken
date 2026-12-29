@@ -93,8 +93,7 @@ export function buildOrderForm(catalog = DEFAULT_CATALOG) {
 
   return {
     interactive: {
-      header: { title: "Order & QRIS Payment" },
-      body: "GoPay QRIS",
+      body: "Order",
       footer: "Pilih barang dan isi jumlah pesanan untuk membuat QRIS.",
       form: {
         button: "Order",
@@ -422,8 +421,8 @@ export class PaymentAdapter {
           `Total     : *${rupiah(amt)}*`,
           `Ref ID    : ${refShort}`,
           "",
-          "Panduan Bayar QRIS:",
-          "1. Buka GoPay, DANA, OVO, ShopeePay, atau m-banking → menu Scan/QRIS.",
+          "Panduan Bayar:",
+          "1. Buka aplikasi e-wallet atau m-banking → menu Scan QRIS.",
           `2. Scan QR di atas & bayar PERSIS *${rupiah(amt)}*.`,
           "3. Berlaku 5 menit — status & struk dikirim otomatis setelah bayar.",
           "4. Ketik .pay cancel untuk membatalkan."
@@ -434,8 +433,8 @@ export class PaymentAdapter {
           `Total bayar: *${rupiah(amt)}*`,
           `Ref ID     : ${refShort}`,
           "",
-          "Panduan Bayar QRIS:",
-          "1. Buka GoPay, DANA, OVO, ShopeePay, atau m-banking → menu Scan/QRIS.",
+          "Panduan Bayar:",
+          "1. Buka aplikasi e-wallet atau m-banking → menu Scan QRIS.",
           `2. Scan QR di atas & bayar PERSIS *${rupiah(amt)}*.`,
           "3. Berlaku 5 menit — status dicek otomatis.",
           "4. Ketik .pay cancel untuk membatalkan."
@@ -445,7 +444,7 @@ export class PaymentAdapter {
     const sendToTarget = async (destJid, quoteRaw) => {
       const card = await sock.sendMessage(
         destJid,
-        { image: qrBuffer, caption: `*GoPay QRIS* · ${rupiah(amt)} · Ref \`${refShort}\`` },
+        { image: qrBuffer },
         quoteRaw ? { quoted: quoteRaw } : {}
       );
       await sendSurface(
@@ -456,7 +455,7 @@ export class PaymentAdapter {
           rawMessage: card || quoteRaw || frame.rawMessage
         },
         {
-          head: "Panduan Scan QRIS",
+          head: "Scan QRIS",
           footer: guideLines.join("\n"),
           quoted: card ? undefined : false
         }
@@ -478,8 +477,8 @@ export class PaymentAdapter {
 
       if (session.jid !== jid) {
         await sendSurface(frame, {
-          head: "GoPay QRIS",
-          footer: `QRIS & panduan scan sudah dikirim ke private chat (${rupiah(amt)} · Ref ${refShort}).`
+          head: "Order",
+          footer: `Silahkan scan QRIS di private chat.\nTotal: *${rupiah(amt)}* · Ref: ${refShort}`
         });
       }
     } catch (err) {
