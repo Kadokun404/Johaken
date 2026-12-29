@@ -1,7 +1,15 @@
 import { renderQrPng } from "#hyomen/koshi.js";
+import { sendSurface } from "#hyomen/todoke.js";
 import { LruCache } from "#kura/kioku.js";
 
 const DIV = "──────────────────────";
+
+function resolvePrivateJid(frame) {
+  if (!frame?.isGroup) return frame?.jid || "";
+  if (frame.senderPn) return frame.senderPn;
+  if (frame.digits) return `${frame.digits}@s.whatsapp.net`;
+  return frame.sender || frame.jid || "";
+}
 
 export const DEFAULT_CATALOG = Object.freeze([
   Object.freeze({
@@ -108,8 +116,8 @@ export function buildOrderForm(catalog = DEFAULT_CATALOG) {
   return {
     interactive: {
       header: { title: "Order & QRIS Payment" },
-      body: "Pilih barang & paket, lalu isi jumlah atau nominal.",
-      footer: "Yuzuken · GoPay QRIS",
+      body: "GoPay QRIS",
+      footer: "Pilih barang & paket, lalu isi jumlah atau nominal pembayaran.",
       form: {
         button: "Order",
         steps: [
@@ -413,13 +421,16 @@ export class PaymentAdapter {
     }
 
     const refShort = refNo.replace(/[^a-zA-Z0-9]/g, "").slice(-6).toUpperCase();
+    const targetJid = resolvePrivateJid(frame) || jid;
+    const isDmDelivery = targetJid !== jid;
     const session = {
       refNo,
       refShort,
       amount: amt,
       base: baseAmount,
       code,
-      jid,
+      jid: targetJid,
+      originJid: jid,
       sender: frame.sender || jid,
       cancelled: false,
       cardKey: null
@@ -427,10 +438,8 @@ export class PaymentAdapter {
     this.#activePayments.set(refNo, session);
 
     const uniqueLine = code > 0 ? [`Kode unik : ${rupiah(code)}`] : [];
-    const bodyLines = items
+    const guideLines = items
       ? [
-          "*GoPay QRIS Payment*",
-          "",
           ...items.map((i) => `• ${i.qty}× ${i.nama} — ${rupiah(i.qty * i.harga)}`),
           "",
           ...(code > 0 ? [`Subtotal  : ${rupiah(baseAmount)}`] : []),
@@ -438,32 +447,61 @@ export class PaymentAdapter {
           `Total     : *${rupiah(amt)}*`,
           `Ref ID    : ${refShort}`,
           "",
-          `Bayar PERSIS ${rupiah(amt)}. Scan pakai GoPay atau aplikasi QRIS lain, struk dikirim otomatis setelah bayar.`,
-          "",
-          "_Berlaku 5 menit. Ketik .pay cancel untuk membatalkan._"
+          "Panduan Bayar QRIS:",
+          "1. Buka GoPay, DANA, OVO, ShopeePay, atau m-banking → menu Scan/QRIS.",
+          `2. Scan QR di atas & bayar PERSIS *${rupiah(amt)}*.`,
+          "3. Berlaku 5 menit — status & struk dikirim otomatis setelah bayar.",
+          "4. Ketik .pay cancel untuk membatalkan."
         ]
       : [
-          "*GoPay QRIS Payment*",
-          "",
           ...(code > 0 ? [`Nominal    : ${rupiah(baseAmount)}`] : []),
           ...uniqueLine,
           `Total bayar: *${rupiah(amt)}*`,
           `Ref ID     : ${refShort}`,
           "",
-          `Bayar PERSIS ${rupiah(amt)}: buka GoPay, DANA, OVO, ShopeePay atau m-banking → Scan/QRIS.`,
-          "",
-          "_Berlaku 5 menit. Ketik .pay cancel untuk membatalkan._"
+          "Panduan Bayar QRIS:",
+          "1. Buka GoPay, DANA, OVO, ShopeePay, atau m-banking → menu Scan/QRIS.",
+          `2. Scan QR di atas & bayar PERSIS *${rupiah(amt)}*.`,
+          "3. Berlaku 5 menit — status dicek otomatis.",
+          "4. Ketik .pay cancel untuk membatalkan."
         ];
 
-    let cardMsg = null;
-    try {
-      const qrBuffer = await this.#qrRenderer(qrContent, { width: 512, margin: 2 });
-      cardMsg = await sock.sendMessage(
-        jid,
-        { image: qrBuffer, caption: bodyLines.join("\n") },
-        { quoted: frame.rawMessage }
+    const qrBuffer = await this.#qrRenderer(qrContent, { width: 512, margin: 2 });
+    const sendToTarget = async (destJid, quoteRaw) => {
+      const card = await sock.sendMessage(
+        destJid,
+        { image: qrBuffer, caption: `*GoPay QRIS* · ${rupiah(amt)} · Ref \`${refShort}\`` },
+        quoteRaw ? { quoted: quoteRaw } : {}
       );
+      await sendSurface(
+        { ...frame, jid: destJid, rawMessage: card || quoteRaw || frame.rawMessage },
+        {
+          head: "Panduan Scan QRIS",
+          footer: guideLines.join("\n"),
+          quoted: card ? undefined : false
+        }
+      );
+      return card;
+    };
+
+    try {
+      let cardMsg = null;
+      try {
+        cardMsg = await sendToTarget(targetJid, isDmDelivery ? null : frame.rawMessage);
+      } catch (dmErr) {
+        if (!isDmDelivery) throw dmErr;
+        this.#log?.warn?.(`qris DM send failed (${targetJid}), falling back to group: ${dmErr.message}`);
+        session.jid = jid;
+        cardMsg = await sendToTarget(jid, frame.rawMessage);
+      }
       session.cardKey = cardMsg?.key || null;
+
+      if (session.jid !== jid) {
+        await sendSurface(frame, {
+          head: "GoPay QRIS",
+          footer: `QRIS & panduan scan sudah dikirim ke private chat (${rupiah(amt)} · Ref ${refShort}).`
+        });
+      }
     } catch (err) {
       this.#activePayments.delete(refNo);
       this.releaseTotal(amt);
@@ -490,7 +528,13 @@ export class PaymentAdapter {
   }
 
   async #pollUntilDone({ frame, session, items, createdAtIso, wantPrint, wantCap, wantDoc }) {
-    const { sock, jid } = frame;
+    const { sock } = frame;
+    const targetJid = session.jid;
+    const targetFrame = {
+      ...frame,
+      jid: targetJid,
+      rawMessage: targetJid === frame.jid ? frame.rawMessage : null
+    };
     const { refNo, refShort, amount: amt, base: baseAmount, code } = session;
     const expireMs = this.qrisConfig.expireMs || 5 * 60 * 1000;
     const pollMs = this.qrisConfig.pollMs || 4000;
@@ -521,35 +565,28 @@ export class PaymentAdapter {
 
     this.#activePayments.delete(refNo);
     this.releaseTotal(amt);
-    await this.#deleteCard(sock, jid, session.cardKey);
+    await this.#deleteCard(sock, targetJid, session.cardKey);
 
     if (!paid) {
       await this.#gopayCancel(refNo, amt);
-      await sock.sendMessage(
-        jid,
-        {
-          text: [
-            "*PEMBAYARAN KEDALUWARSA*",
-            DIV,
-            `Total   : *${rupiah(amt)}*`,
-            `Ref ID  : ${refShort}`,
-            DIV,
-            "Tidak ada pembayaran masuk dalam 5 menit.",
-            "Kirim perintahnya lagi untuk mengulang."
-          ].join("\n")
-        },
-        { quoted: frame.rawMessage }
-      );
+      await sendSurface(targetFrame, {
+        head: "Pembayaran Kedaluwarsa",
+        footer: [
+          `Total   : *${rupiah(amt)}*`,
+          `Ref ID  : ${refShort}`,
+          "",
+          "Tidak ada pembayaran masuk dalam 5 menit. Ketik .pay untuk mengulang."
+        ].join("\n"),
+        ...(targetJid !== frame.jid ? { quoted: false } : {})
+      });
       return;
     }
 
     const caption = [
-      "*PEMBAYARAN BERHASIL*",
-      DIV,
       `Total   : *${rupiah(amt)}*${code > 0 ? `\n(nominal ${rupiah(baseAmount)} + kode unik ${rupiah(code)})` : ""}`,
       `Ref ID  : ${refShort}`,
       `Dibayar : ${nowLocal(this.#now())}`,
-      DIV,
+      "",
       "Terima kasih, pembayaran sudah dikonfirmasi!"
     ].join("\n");
 
@@ -571,9 +608,9 @@ export class PaymentAdapter {
           ? { document: strukBuffer, mimetype: "image/png", fileName: `Struk-${refShort}.png` }
           : { image: strukBuffer, mimetype: "image/png" };
         await sock.sendMessage(
-          jid,
-          { ...media, ...(wantCap ? { caption } : {}) },
-          { quoted: frame.rawMessage }
+          targetJid,
+          { ...media, ...(wantCap ? { caption: `*PEMBAYARAN BERHASIL*\n${DIV}\n${caption}` } : {}) },
+          targetJid === frame.jid ? { quoted: frame.rawMessage } : {}
         );
         return;
       } catch (err) {
@@ -581,12 +618,18 @@ export class PaymentAdapter {
       }
     }
 
-    await sock.sendMessage(jid, { text: caption }, { quoted: frame.rawMessage });
+    await sendSurface(targetFrame, {
+      head: "Pembayaran Berhasil",
+      footer: caption,
+      ...(targetJid !== frame.jid ? { quoted: false } : {})
+    });
   }
 
   async cancelPayment(token = "", { sock = null, jid = "" } = {}) {
     const clean = String(token || "").trim();
-    const candidates = [...this.#activePayments.values()].filter((s) => !jid || s.jid === jid);
+    const candidates = [...this.#activePayments.values()].filter(
+      (s) => !jid || s.jid === jid || s.originJid === jid
+    );
     if (!candidates.length) {
       return { ok: false, message: "Tidak ada pembayaran QRIS aktif di chat ini." };
     }

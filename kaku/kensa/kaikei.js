@@ -34,9 +34,11 @@ test("parseItems and buildOrderForm handle itemized inputs and interactive form 
   assert.equal(formPayload.interactive.form.steps[0].type, "pills");
   assert.ok(formPayload.interactive.form.steps[0].options[0].followUps?.length);
   assert.equal(formPayload.interactive.form.steps[1].type, "text");
+  assert.doesNotMatch(formPayload.interactive.footer, /Yuzuken/i);
+  assert.match(formPayload.interactive.footer, /Pilih barang/i);
 });
 
-test("pay plugin sends interactive order form, handles form submission, polls QRIS status, and sends receipt", async () => {
+test("pay plugin sends interactive order form, handles form submission, sends footer-first guide, polls QRIS status, and sends receipt", async () => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yuzuken-pay-"));
   const base = createDirs(rootDir);
   const runtime = new YuzukenRuntime({
@@ -120,10 +122,11 @@ test("pay plugin sends interactive order form, handles form submission, polls QR
   );
 
   try {
-    // 1. .pay sends interactive order form
+    // 1. .pay in group sends interactive order form
+    const GROUP_JID = "120363000000000123@g.us";
     await runtime.ingest(
       {
-        key: { id: "PAY-1", remoteJid: OWNER_JID, fromMe: false },
+        key: { id: "PAY-1", remoteJid: GROUP_JID, participant: OWNER_JID, fromMe: false },
         pushName: "Johaken",
         message: { conversation: ".pay" }
       },
@@ -133,10 +136,10 @@ test("pay plugin sends interactive order form, handles form submission, polls QR
     assert.equal(isFormInteractiveMessage(formRelay?.message), true);
     const formMsgId = formRelay.opts.messageId;
 
-    // 2. User submits form_message selecting 2x Nokos WhatsApp (Malaysia -> 8000 each -> 16000 + unique 1)
+    // 2. User submits form_message from group -> QRIS & footer-first guide delivered to private DM (OWNER_JID)
     await runtime.ingest(
       {
-        key: { id: "PAY-RESP-1", remoteJid: OWNER_JID, fromMe: false },
+        key: { id: "PAY-RESP-1", remoteJid: GROUP_JID, participant: OWNER_JID, fromMe: false },
         pushName: "Johaken",
         message: {
           interactiveResponseMessage: {
@@ -155,20 +158,33 @@ test("pay plugin sends interactive order form, handles form submission, polls QR
     // Wait briefly for background pollUntilDone to complete
     await new Promise((r) => setTimeout(r, 40));
 
-    const qrMsg = sent.find((s) => Buffer.isBuffer(s.content?.image) && /GoPay QRIS Payment/.test(s.content?.caption || ""));
+    const qrMsg = sent.find((s) => Buffer.isBuffer(s.content?.image) && /GoPay QRIS/.test(s.content?.caption || ""));
     assert.ok(qrMsg, "QRIS image card should be sent");
-    assert.match(qrMsg.content.caption, /2× Nokos WhatsApp \(Malaysia\)/);
+    assert.equal(qrMsg.jid, OWNER_JID, "QRIS card must go to private DM");
     assert.match(qrMsg.content.caption, /16\.001/);
+
+    const guideRelay = relayed.find(
+      (r) => r.jid === OWNER_JID && r.message?.interactiveMessage?.body?.text === "Panduan Scan QRIS"
+    );
+    assert.ok(guideRelay, "Footer-first scan guide must be sent to private DM");
+    assert.match(guideRelay.message.interactiveMessage.footer.text, /2× Nokos WhatsApp \(Malaysia\)/);
+    assert.match(guideRelay.message.interactiveMessage.footer.text, /Panduan Bayar QRIS:/);
+
+    const groupNotice = relayed.find(
+      (r) => r.jid === GROUP_JID && /private chat/i.test(r.message?.interactiveMessage?.footer?.text || "")
+    );
+    assert.ok(groupNotice, "Group should receive short footer notice about DM delivery");
 
     const createCall = apiCalls.find((c) => c.url.endsWith("/api/gopay/create"));
     assert.equal(createCall.headers["x-internal-token"], "secret-tok");
     assert.equal(JSON.parse(createCall.body).amount, 16001);
 
-    const delCall = sent.find((s) => s.content?.delete);
-    assert.ok(delCall, "QRIS card should be deleted after paid");
+    const delCall = sent.find((s) => s.content?.delete && s.jid === OWNER_JID);
+    assert.ok(delCall, "QRIS card should be deleted from DM after paid");
 
     const strukMsg = sent.find((s) => Buffer.isBuffer(s.content?.image) && /PEMBAYARAN BERHASIL/.test(s.content?.caption || ""));
     assert.ok(strukMsg, "Receipt PNG with PEMBAYARAN BERHASIL caption should be sent");
+    assert.equal(strukMsg.jid, OWNER_JID);
   } finally {
     runtime.stop();
     await Promise.all([
