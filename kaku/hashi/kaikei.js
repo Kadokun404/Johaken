@@ -4,8 +4,30 @@ import { LruCache } from "#kura/kioku.js";
 const DIV = "──────────────────────";
 
 export const DEFAULT_CATALOG = Object.freeze([
-  Object.freeze({ id: "nokos_wa", name: "Nokos WhatsApp", price: 5000 }),
-  Object.freeze({ id: "service_wa", name: "Service WhatsApp", price: 15000 }),
+  Object.freeze({
+    id: "nokos_wa",
+    name: "Nokos WhatsApp",
+    price: 5000,
+    followUpId: "nokos_pkg",
+    followUpLabel: "Pilih Negara / Paket",
+    variants: Object.freeze([
+      Object.freeze({ id: "nokos_id", name: "Indonesia", price: 5000 }),
+      Object.freeze({ id: "nokos_my", name: "Malaysia", price: 8000 }),
+      Object.freeze({ id: "nokos_ru", name: "Russia", price: 10000 })
+    ])
+  }),
+  Object.freeze({
+    id: "service_wa",
+    name: "Service WhatsApp",
+    price: 15000,
+    followUpId: "service_pkg",
+    followUpLabel: "Pilih Layanan",
+    variants: Object.freeze([
+      Object.freeze({ id: "srv_fix", name: "Fix / Update", price: 15000 }),
+      Object.freeze({ id: "srv_plugin", name: "Custom Plugin", price: 25000 }),
+      Object.freeze({ id: "srv_setup", name: "Full Setup", price: 50000 })
+    ])
+  }),
   Object.freeze({ id: "custom", name: "Custom Nominal", price: 0 })
 ]);
 
@@ -62,24 +84,39 @@ export function parseItems(raw) {
 
 export function buildOrderForm(catalog = DEFAULT_CATALOG) {
   const items = Array.isArray(catalog) && catalog.length ? catalog : DEFAULT_CATALOG;
-  const options = items.map((item) => ({
-    id: item.id,
-    title: item.price > 0 ? `${item.name} · ${rupiah(item.price)}` : item.name
-  }));
+  const options = items.map((item) => {
+    const opt = {
+      id: item.id,
+      title: item.name
+    };
+    if (Array.isArray(item.variants) && item.variants.length && item.followUpId) {
+      opt.followUps = [
+        {
+          type: "choice",
+          id: item.followUpId,
+          label: item.followUpLabel || "Pilih Paket",
+          options: item.variants.map((v) => ({
+            id: v.id,
+            title: v.price > 0 ? `${v.name} · ${rupiah(v.price)}` : v.name
+          }))
+        }
+      ];
+    }
+    return opt;
+  });
 
   return {
     interactive: {
       header: { title: "Order & QRIS Payment" },
-      body: "Pilih barang lalu isi jumlah / nominal pembayaran.",
+      body: "Pilih barang & paket, lalu isi jumlah atau nominal.",
       footer: "Yuzuken · GoPay QRIS",
       form: {
-        button: "Order Sekarang",
+        button: "Order",
         steps: [
           {
             type: "pills",
             id: "item",
             label: "Pilih Barang",
-            allowCustomAnswer: true,
             options
           },
           {
@@ -88,7 +125,7 @@ export function buildOrderForm(catalog = DEFAULT_CATALOG) {
             button: "Buat QRIS",
             fields: [
               { id: "qty", label: "Qty", default: "1" },
-              { id: "amount", label: "Nominal / Harga (Rp, jika Custom)" }
+              { id: "amount", label: "Nominal Custom (Rp, opsional)" }
             ]
           }
         ]
@@ -282,13 +319,28 @@ export class PaymentAdapter {
       (c) => c.id === selected || c.name.toLowerCase() === selected.toLowerCase()
     );
 
+    let variant = null;
+    if (matched?.followUpId && Array.isArray(matched.variants)) {
+      const rawVar = Array.isArray(answers[matched.followUpId])
+        ? answers[matched.followUpId][0]
+        : answers[matched.followUpId];
+      const varKey = String(rawVar || "").trim();
+      if (varKey) {
+        variant =
+          matched.variants.find(
+            (v) => v.id === varKey || v.name.toLowerCase() === varKey.toLowerCase()
+          ) || null;
+      }
+    }
+
     let items = null;
     let baseAmount = 0;
 
-    if (matched && matched.price > 0) {
-      const unitPrice = typedAmount > 0 ? typedAmount : matched.price;
+    if (matched && (variant?.price > 0 || matched.price > 0)) {
+      const unitPrice = typedAmount > 0 ? typedAmount : variant?.price || matched.price;
+      const label = variant ? `${matched.name} (${variant.name})` : matched.name;
       baseAmount = qty * unitPrice;
-      items = [{ qty, nama: matched.name, harga: unitPrice }];
+      items = [{ qty, nama: label, harga: unitPrice }];
     } else {
       const label = matched?.name || selected || "Order";
       if (typedAmount > 0) {

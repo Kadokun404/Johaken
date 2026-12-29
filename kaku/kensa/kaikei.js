@@ -32,6 +32,7 @@ test("parseItems and buildOrderForm handle itemized inputs and interactive form 
   const formPayload = buildOrderForm();
   assert.equal(formPayload.interactive.form.steps.length, 2);
   assert.equal(formPayload.interactive.form.steps[0].type, "pills");
+  assert.ok(formPayload.interactive.form.steps[0].options[0].followUps?.length);
   assert.equal(formPayload.interactive.form.steps[1].type, "text");
 });
 
@@ -132,7 +133,7 @@ test("pay plugin sends interactive order form, handles form submission, polls QR
     assert.equal(isFormInteractiveMessage(formRelay?.message), true);
     const formMsgId = formRelay.opts.messageId;
 
-    // 2. User submits form_message selecting 2x Nokos WhatsApp (5000 each -> 10000 + unique 1)
+    // 2. User submits form_message selecting 2x Nokos WhatsApp (Malaysia -> 8000 each -> 16000 + unique 1)
     await runtime.ingest(
       {
         key: { id: "PAY-RESP-1", remoteJid: OWNER_JID, fromMe: false },
@@ -143,7 +144,7 @@ test("pay plugin sends interactive order form, handles form submission, polls QR
             contextInfo: { stanzaId: formMsgId },
             nativeFlowResponseMessage: {
               name: "form_message",
-              paramsJson: JSON.stringify({ item: "nokos_wa", qty: "2", amount: "" })
+              paramsJson: JSON.stringify({ item: "nokos_wa", nokos_pkg: "nokos_my", qty: "2", amount: "" })
             }
           }
         }
@@ -156,12 +157,12 @@ test("pay plugin sends interactive order form, handles form submission, polls QR
 
     const qrMsg = sent.find((s) => Buffer.isBuffer(s.content?.image) && /GoPay QRIS Payment/.test(s.content?.caption || ""));
     assert.ok(qrMsg, "QRIS image card should be sent");
-    assert.match(qrMsg.content.caption, /2× Nokos WhatsApp/);
-    assert.match(qrMsg.content.caption, /10\.001/);
+    assert.match(qrMsg.content.caption, /2× Nokos WhatsApp \(Malaysia\)/);
+    assert.match(qrMsg.content.caption, /16\.001/);
 
     const createCall = apiCalls.find((c) => c.url.endsWith("/api/gopay/create"));
     assert.equal(createCall.headers["x-internal-token"], "secret-tok");
-    assert.equal(JSON.parse(createCall.body).amount, 10001);
+    assert.equal(JSON.parse(createCall.body).amount, 16001);
 
     const delCall = sent.find((s) => s.content?.delete);
     assert.ok(delCall, "QRIS card should be deleted after paid");
