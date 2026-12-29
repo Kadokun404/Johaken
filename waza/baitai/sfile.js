@@ -1,6 +1,4 @@
-import crypto from "node:crypto";
 import { tone } from "#hyomen/hibiki.js";
-import { NATIVE_FLOW_NODES, quoteInfo } from "#hyomen/todoke.js";
 import {
   MAX_BYTES,
   isSfileUrl,
@@ -56,52 +54,26 @@ async function sendConfirm(frame, info) {
 }
 
 async function sendResults(frame, data) {
-  const { sock, jid, rawMessage } = frame;
   const top = data.results.slice(0, MAX_RESULTS);
   const cmd = `${frame.prefix}${frame.alias}`;
+  const lines = top
+    .map((f, i) => `${i + 1}. ${f.title}\n   ${[f.size, f.date].filter(Boolean).join(" • ") || "sfile.co"}`)
+    .join("\n");
 
-  if (typeof sock.relayMessage === "function") {
-    try {
-      const cards = top.map((item, idx) => ({
-        header: { title: `${idx + 1}. ${item.title.slice(0, 60)}`, hasMediaAttachment: false },
-        body: { text: item.title.slice(0, 120) },
-        footer: { text: [item.size, item.date].filter(Boolean).join(" • ") || "sfile.co" },
-        nativeFlowMessage: {
-          buttons: [
-            {
-              name: "quick_reply",
-              buttonParamsJson: JSON.stringify({ display_text: QR_LABEL, id: `${cmd} dl ${item.id}` })
-            },
-            {
-              name: "cta_url",
-              buttonParamsJson: JSON.stringify({ display_text: "Open", url: item.url, merchant_url: item.url })
-            }
-          ],
-          messageVersion: 1
-        }
-      }));
-      const ctxInfo = quoteInfo(rawMessage);
-      return await sock.relayMessage(
-        jid,
-        {
-          interactiveMessage: {
-            body: { text: `sfile.co · "${data.query}"` },
-            footer: { text: `${top.length} of ${data.total} results` },
-            carouselMessage: { cards, messageVersion: 1 },
-            ...(ctxInfo ? { contextInfo: ctxInfo } : {})
-          },
-          messageContextInfo: { messageSecret: crypto.randomBytes(32) }
-        },
-        { additionalNodes: NATIVE_FLOW_NODES }
-      );
-    } catch {
-      // fall back to a plain sheet below
-    }
-  }
+  const rows = top.map((f, i) => ({
+    header: f.size || "sfile.co",
+    title: `${i + 1}. ${f.title}`.slice(0, 24),
+    description: [f.title, f.size, f.date].filter(Boolean).join(" · ").slice(0, 72),
+    id: `${cmd} dl ${f.id}`
+  }));
 
-  const lines = top.map((f, i) => `${i + 1}. ${f.title}\n   ${[f.size, f.date].filter(Boolean).join(" • ")}`).join("\n");
-  const sheet = frame.sheet().title("sfile.co").body(`"${data.query}" · ${top.length} results`).footer(lines);
-  top.forEach((f, i) => sheet.replyButton(`${i + 1}. ${QR_LABEL}`.slice(0, 40), `${cmd} dl ${f.id}`));
+  const sheet = frame
+    .sheet()
+    .title("sfile.co")
+    .body(`"${data.query}" · ${top.length} of ${data.total} results`)
+    .footer(lines)
+    .select("Download File", [{ title: `Results (${top.length})`, rows }]);
+
   return sheet.send(`sfile.co\n\n${lines}`);
 }
 

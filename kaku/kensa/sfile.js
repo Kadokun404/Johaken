@@ -82,10 +82,10 @@ test("sfile: search -> quick-reply cards, link -> confirm, dl -> document", asyn
     const s1 = await runSfile(["x"]);
     const relay = s1.sent.find((x) => x.kind === "relay");
     assert.ok(relay);
-    const cards = relay.content.interactiveMessage.carouselMessage.cards;
-    const qr = JSON.parse(cards[0].nativeFlowMessage.buttons[0].buttonParamsJson);
-    assert.equal(qr.display_text, "Want to download this file?");
-    assert.equal(qr.id, ".sfile dl AbCdEf12345");
+    const btn = relay.content.interactiveMessage.nativeFlowMessage.buttons[0];
+    assert.equal(btn.name, "single_select");
+    const params = JSON.parse(btn.buttonParamsJson);
+    assert.equal(params.sections[0].rows[0].id, ".sfile dl AbCdEf12345");
 
     const s2 = await runSfile(["https://sfile.co/AbCdEf12345"]);
     assert.ok(s2.sent.some((x) => JSON.stringify(x.content).includes("Want to download this file?")));
