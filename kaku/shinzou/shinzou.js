@@ -20,6 +20,7 @@ import { PendingJoinTracker } from "#hashi/machi.js";
 import { BackupAdapter } from "#hashi/hokan.js";
 import { ViewOnceAdapter } from "#hashi/ichido.js";
 import { AntiDeleteAdapter } from "#hashi/keshi.js";
+import { PaymentAdapter } from "#hashi/kaikei.js";
 import * as webpAdapter from "#hashi/harigami.js";
 import * as audioAdapter from "#hashi/oto.js";
 
@@ -100,6 +101,12 @@ export class YuzukenRuntime {
       log: this.log.child("antidel")
     });
 
+    const payment = new PaymentAdapter({
+      config: this.config,
+      stores: this.stores,
+      log: this.log.child("pay")
+    });
+
     this.adapters = {
       llm,
       youtube,
@@ -109,6 +116,7 @@ export class YuzukenRuntime {
       backup,
       viewOnce,
       antiDelete,
+      payment,
       webp: webpAdapter,
       audio: audioAdapter
     };
@@ -193,6 +201,14 @@ export class YuzukenRuntime {
     }
 
     const frame = createFrame({ rawMessage, sock, runtime: this, roomMeta });
+    if (
+      frame.action?.name === "form_message" &&
+      frame.action?.answers &&
+      this.adapters?.payment &&
+      (await this.adapters.payment.handleFormResponse(frame))
+    ) {
+      return frame;
+    }
     await this.chain(frame);
     return frame;
   }

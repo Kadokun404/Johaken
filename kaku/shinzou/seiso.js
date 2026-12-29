@@ -71,6 +71,9 @@ export async function collectGarbage(
   if (typeof runtime?.adapters?.antiDelete?.prune === "function") {
     pruned.antiDelete = runtime.adapters.antiDelete.prune() || 0;
   }
+  if (typeof runtime?.adapters?.payment?.prune === "function") {
+    runtime.adapters.payment.prune();
+  }
 
   pruned.sharpFlushed = flushSharpCache();
 

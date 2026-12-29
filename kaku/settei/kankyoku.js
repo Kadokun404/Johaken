@@ -66,6 +66,15 @@ export function readConfig(env = process.env) {
       cacheTtlMs: 7 * 24 * 60 * 60 * 1000,
       ytCookiesFile: env.YT_COOKIES_FILE?.trim() || "",
       ytProxyUrl: env.YT_PROXY_URL?.trim() || ""
+    },
+    qris: {
+      apiBase: (env.QRIS_API_BASE || env.GOPAY_GATEWAY_URL || "").trim().replace(/\/+$/, ""),
+      apiToken: (env.QRIS_API_TOKEN || env.GOPAY_INTERNAL_TOKEN || env.INTERNAL_TOKEN || "").trim(),
+      minAmount: Math.max(100, Number(env.QRIS_MIN_AMOUNT) || 1000),
+      maxAmount: Math.max(1000, Number(env.QRIS_MAX_AMOUNT) || 10_000_000),
+      expireMs: Math.max(30_000, Number(env.QRIS_EXPIRE_MS) || 5 * 60 * 1000),
+      pollMs: Math.max(2000, Number(env.QRIS_POLL_MS) || 4000),
+      storeName: env.QRIS_STORE_NAME?.trim() || "Kadokun Store"
     }
   };
 }

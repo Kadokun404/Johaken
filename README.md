@@ -42,7 +42,7 @@ switch at runtime with `.style mode <ad|footer|card|plain>` or `.reply custom -a
 - `card` — `extendedTextMessage` link preview card with plain fallback.
 - `plain` — clean plain text message.
 
-## commands (42)
+## commands (43)
 
 | category | id | aliases | note |
 | :--- | :--- | :--- | :--- |
@@ -68,6 +68,7 @@ switch at runtime with `.style mode <ad|footer|card|plain>` or `.reply custom -a
 | `tools` | `tools.lens` | `lens`, `googlelens`, `glens` | 5-card visual search carousel (thumbnails + Copy) & Google Lens link |
 | `tools` | `tools.fetch` | `f`, `fetch` | fetch URL (arg or reply) and respond by type (image/video/audio/JSON/text/file) |
 | `tools` | `tools.form` | `form`, `survey` | native interactive multi-step forms (`demo`, `feedback`, `poll`, `order`, inline builder, or `-j` JSON) |
+| `tools` | `tools.pay` | `pay`, `paycancel`, `batal` | interactive order form & GoPay QRIS payment with auto polling & receipt |
 | `group` | `room.join` | `join` | join via invite link + approval tracker |
 | `group` | `room.greet` | `welcome`, `greet` | join/leave templates |
 | `group` | `room.nolink` | `antilink`, `nolink` | delete default, optional 3-strike auto-kick / kick / warn |

@@ -440,3 +440,28 @@ export function renderQrTerminal(text, { margin = 2 } = {}) {
   }
   return lines.join("\n");
 }
+
+export async function renderQrPng(text, { width = 512, margin = 2 } = {}) {
+  const { size, modules } = encodeQrMatrix(text);
+  const pad = Math.max(0, Number(margin) || 0);
+  const total = size + pad * 2;
+  const parts = [];
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      if (modules[r * size + c]) {
+        parts.push(`M${c + pad},${r + pad}h1v1h-1z`);
+      }
+    }
+  }
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" shape-rendering="crispEdges">` +
+    `<rect width="${total}" height="${total}" fill="#ffffff"/>` +
+    `<path d="${parts.join("")}" fill="#000000"/>` +
+    `</svg>`;
+  const { default: sharp } = await import("sharp");
+  const px = Math.max(128, Math.min(2048, Number(width) || 512));
+  return sharp(Buffer.from(svg))
+    .resize(px, px, { kernel: sharp.kernel.nearest })
+    .png()
+    .toBuffer();
+}
