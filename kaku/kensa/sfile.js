@@ -99,3 +99,21 @@ test("sfile: search -> quick-reply cards, link -> confirm, dl -> document", asyn
     globalThis.fetch = origFetch;
   }
 });
+
+test("sfile: multi-word search filters out unrelated first-word-only results", async () => {
+  const { searchSfile } = await import("#hashi/sfile.js");
+  const origFetch = globalThis.fetch;
+  const MULTI_HTML = `<h1>3 results for "hayabusa kakashi"</h1>
+<a href="https://sfile.co/Haya111111" class="search-result-link block truncate">Hayabusa Epic Skin.zip</a><p>2.00 MB • 28 Dec 2026</p>
+<a href="https://sfile.co/Haya222222" class="search-result-link block truncate">Hayabusa Kakashi Replace Special.zip</a><p>5.00 MB • 28 Dec 2026</p>
+<a href="https://sfile.co/Haya333333" class="search-result-link block truncate">Hayabusa Normal.zip</a><p>1.00 MB • 28 Dec 2026</p>`;
+  globalThis.fetch = async () => new Response(MULTI_HTML, { status: 200 });
+  try {
+    const res = await searchSfile("hayabusa kakashi", { limit: 5 });
+    assert.equal(res.results.length, 1);
+    assert.equal(res.results[0].id, "Haya222222");
+    assert.equal(res.total, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

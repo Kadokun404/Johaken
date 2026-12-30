@@ -48,14 +48,8 @@ function parseSize(text) {
   return Math.round(parseFloat(m[1].replace(/,/g, "")) * mult);
 }
 
-// Search by query -> [{ title, size, sizeBytes, date, url, id, ext }]
-async function searchSfile(query, { page = 1, limit = 10 } = {}) {
-  const q = String(query || "").trim();
-  if (!q) throw new Error("Query is required");
-  const url = `${ORIGIN}/search?q=${encodeURIComponent(q)}${page > 1 ? `&page=${page}` : ""}`;
-  const { html } = await getHtml(url);
-  const results = [];
-  const seen = new Set();
+function parseSearchPage(html, seen) {
+  const items = [];
   const re =
     /<a href="(https:\/\/sfile\.co\/[A-Za-z0-9]{6,})"[^>]*class="search-result-link block[^>]*>\s*([\s\S]*?)\s*<\/a>\s*<p[^>]*>\s*([\s\S]*?)\s*<\/p>/g;
   let m;
@@ -63,8 +57,10 @@ async function searchSfile(query, { page = 1, limit = 10 } = {}) {
     if (seen.has(m[1])) continue;
     seen.add(m[1]);
     const title = decodeHtml(m[2].replace(/<[^>]+>/g, ""));
-    const [size = "", date = ""] = decodeHtml(m[3].replace(/<[^>]+>/g, "")).split("•").map((s) => s.trim());
-    results.push({
+    const [size = "", date = ""] = decodeHtml(m[3].replace(/<[^>]+>/g, ""))
+      .split("•")
+      .map((s) => s.trim());
+    items.push({
       id: m[1].split("/").pop(),
       title,
       size,
@@ -73,10 +69,71 @@ async function searchSfile(query, { page = 1, limit = 10 } = {}) {
       ext: (title.match(/\.([A-Za-z0-9]{1,8})$/) || [])[1]?.toLowerCase() || "",
       url: m[1]
     });
-    if (results.length >= limit) break;
   }
-  const total = Number((html.match(/(\d+)\s+results? for/i) || [])[1] || results.length);
-  return { query: q, page, total, results };
+  return items;
+}
+
+function matchScore(title, words) {
+  const raw = String(title || "").toLowerCase();
+  const norm = raw.replace(/[^a-z0-9]+/g, " ");
+  let hits = 0;
+  for (const w of words) {
+    if (raw.includes(w) || norm.includes(w)) hits += 1;
+  }
+  return hits;
+}
+
+// Search by query -> [{ title, size, sizeBytes, date, url, id, ext }]
+async function searchSfile(query, { page = 1, limit = 10, maxPages = 3 } = {}) {
+  const q = String(query || "").trim();
+  if (!q) throw new Error("Query is required");
+
+  const words = [...new Set(q.toLowerCase().split(/\s+/).filter(Boolean))];
+  const seen = new Set();
+  const pool = [];
+  let firstTotal = 0;
+
+  const pagesToFetch = words.length > 1 ? Math.max(1, Number(maxPages) || 1) : 1;
+  for (let offset = 0; offset < pagesToFetch; offset++) {
+    const curPage = page + offset;
+    const url = `${ORIGIN}/search?q=${encodeURIComponent(q)}${curPage > 1 ? `&page=${curPage}` : ""}`;
+    const { html } = await getHtml(url);
+    if (offset === 0) {
+      firstTotal = Number((html.match(/(\d+)\s+results? for/i) || [])[1] || 0);
+    }
+    const pageItems = parseSearchPage(html, seen);
+    if (!pageItems.length) break;
+    pool.push(...pageItems);
+
+    if (words.length <= 1) {
+      if (pool.length >= limit) break;
+    } else {
+      const exactCount = pool.filter((item) => matchScore(item.title, words) === words.length).length;
+      if (exactCount >= limit) break;
+      if (!new RegExp(`[?&]page=${curPage + 1}\\b`).test(html)) break;
+    }
+  }
+
+  let results = pool;
+  if (words.length > 1 && pool.length) {
+    const scored = pool.map((item, idx) => ({
+      item,
+      idx,
+      score: matchScore(item.title, words)
+    }));
+    const exact = scored.filter((s) => s.score === words.length);
+    if (exact.length) {
+      results = exact.map((s) => s.item);
+    } else {
+      scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+      const partial = scored.filter((s) => s.score > 0);
+      results = (partial.length ? partial : scored).map((s) => s.item);
+    }
+  }
+
+  const sliced = results.slice(0, limit);
+  const total = words.length > 1 ? results.length : firstTotal || sliced.length;
+  return { query: q, page, total, results: sliced };
 }
 
 // Resolve a file page link -> { title, size, uploader, description, downloadUrl, filename, headers }
