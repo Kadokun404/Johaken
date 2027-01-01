@@ -254,7 +254,7 @@ test("downloadVideoBuffer supports streams MP4, HLS fallback, and maxBytes", asy
   }
 });
 
-test("! phdl returns JSON, while ! phdl.send and ! ph.dl auto-send WA video", async () => {
+test("! phdl returns JSON, while ! phdl.send and ! ph.dl auto-send WA document (or video with document: false)", async () => {
   const origFetch = globalThis.fetch;
   const mockMp4 = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
   globalThis.fetch = async (url) => {
@@ -266,7 +266,7 @@ test("! phdl returns JSON, while ! phdl.send and ! ph.dl auto-send WA video", as
         headers: { "content-type": "application/json" },
       });
     }
-    if (s.includes("720P.mp4")) {
+    if (s.includes("1080P.mp4") || s.includes("720P.mp4")) {
       return new Response(mockMp4, { status: 200, headers: { "content-length": String(mockMp4.length) } });
     }
     throw new Error(`Unexpected fetch: ${s}`);
@@ -281,21 +281,41 @@ test("! phdl returns JSON, while ! phdl.send and ! ph.dl auto-send WA video", as
     assert.ok(out1.includes("6ab4f55ae607d"));
     assert.ok(out1.includes("KawaiiSister"));
     assert.ok(out1.includes("1080P.mp4"));
-    assert.ok(!s1.sent.some((x) => x.content?.video));
+    assert.ok(!s1.sent.some((x) => x.content?.video || x.content?.document));
 
     const s2 = makeSock();
-    await sysCmd(makeFrame("!", `phdl.send("${SAMPLE_URL}", "720p")`, s2));
-    const v2 = s2.sent.find((x) => x.content?.video);
-    assert.ok(v2);
-    assert.equal(Buffer.compare(v2.content.video, mockMp4), 0);
-    assert.ok(v2.content.caption.includes("720p"));
+    await sysCmd(makeFrame("!", `phdl.send("${SAMPLE_URL}", "1080p")`, s2));
+    const d2 = s2.sent.find((x) => x.content?.document);
+    assert.ok(d2);
+    assert.equal(Buffer.compare(d2.content.document, mockMp4), 0);
+    assert.equal(d2.content.mimetype, "video/mp4");
+    assert.ok(d2.content.fileName.endsWith("_1080p.mp4"));
+    assert.ok(d2.content.caption.includes("I\u2019m tooo horny"));
+    assert.ok(d2.content.caption.includes("KawaiiSister"));
+    assert.ok(d2.content.caption.includes("8:43"));
+    assert.match(d2.content.caption, /165[.,]692/);
+    assert.ok(d2.content.caption.includes("711"));
+    assert.ok(d2.content.caption.includes("1080p"));
+    assert.ok(d2.content.caption.includes("teenage"));
+    assert.ok(d2.content.caption.includes(SAMPLE_URL));
     assert.ok(s2.sent.some((x) => x.content?.react?.text === "✅"));
     assert.ok(!s2.sent.some((x) => x.content?.text));
 
     const s3 = makeSock();
     await sysCmd(makeFrame("!", `ph.dl("${SAMPLE_URL}", "720p")`, s3));
-    assert.ok(s3.sent.some((x) => x.content?.video));
+    const d3 = s3.sent.find((x) => x.content?.document);
+    assert.ok(d3);
+    assert.ok(d3.content.fileName.endsWith("_720p.mp4"));
     assert.ok(!s3.sent.some((x) => x.content?.text));
+
+    const s4 = makeSock();
+    await sysCmd(makeFrame("!", `phdl.send("${SAMPLE_URL}", { quality: "720p", document: false })`, s4));
+    const v4 = s4.sent.find((x) => x.content?.video);
+    assert.ok(v4);
+    assert.equal(Buffer.compare(v4.content.video, mockMp4), 0);
+    assert.equal(v4.content.seconds, 523);
+    assert.ok(v4.content.caption.includes("720p"));
+    assert.ok(!s4.sent.some((x) => x.content?.text));
   } finally {
     globalThis.fetch = origFetch;
   }

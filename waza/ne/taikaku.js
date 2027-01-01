@@ -329,6 +329,54 @@ export function createFrameY2mate(frame) {
   return frameY2mate;
 }
 
+function formatPhDuration(seconds) {
+  const total = Math.round(Number(seconds));
+  if (!Number.isFinite(total) || total <= 0) return null;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function sanitizePhFileName(name, fallback = "pornhub") {
+  const cleaned = String(name || "")
+    .replace(/[<>:"/\\|?*\x00-\x1f]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80)
+    .trim();
+  return cleaned || fallback;
+}
+
+function buildPhCaption(info, file) {
+  const title = info?.title || file?.title || file?.viewkey || info?.id || "Pornhub Video";
+  const dur = formatPhDuration(info?.duration);
+  const hasViews = info?.views !== null && info?.views !== undefined && Number.isFinite(Number(info.views));
+  const hasLikes = info?.likes !== null && info?.likes !== undefined && Number.isFinite(Number(info.likes));
+  const q = file?.quality ? `${String(file.quality).replace(/p$/i, "")}p` : null;
+  const mb = file?.bytes ? `${(file.bytes / (1024 * 1024)).toFixed(1)} MB` : null;
+  const qualityLine = q && mb ? `${q} (${mb})` : q || mb || null;
+
+  const lines = [`*${title}*`];
+  if (info?.channel?.name) lines.push(`• Channel: ${info.channel.name}`);
+  if (dur) lines.push(`• Durasi: ${dur}`);
+  if (hasViews || hasLikes) {
+    const statParts = [];
+    if (hasViews) statParts.push(`Views: ${Number(info.views).toLocaleString("id-ID")}`);
+    if (hasLikes) statParts.push(`Likes: ${Number(info.likes).toLocaleString("id-ID")}`);
+    lines.push(`• ${statParts.join(" · ")}`);
+  }
+  if (qualityLine) lines.push(`• Kualitas: ${qualityLine}`);
+  if (Array.isArray(info?.tags) && info.tags.length > 0) {
+    lines.push(`• Tags: ${info.tags.slice(0, 6).join(", ")}`);
+  }
+  if (info?.url) lines.push(`• Link: ${info.url}`);
+  return lines.join("\n");
+}
+
 export function createFramePh(frame) {
   const rawPh = SCRAPE_GLOBALS.ph;
   const rawPhdl = SCRAPE_GLOBALS.phdl;
@@ -340,20 +388,41 @@ export function createFramePh(frame) {
     }
     void frame.react("⏳").catch(() => {});
     try {
-      const file = await downloadPornhubBuffer(input, {
+      const timeoutMs = options.timeoutMs || 300_000;
+      const info =
+        typeof input === "string"
+          ? await rawPhdl(input, { timeoutMs: Math.min(timeoutMs, 30_000) })
+          : input;
+      const maxBytes = Number(options.maxBytes) > 0 ? Number(options.maxBytes) : 1024 * 1024 * 1024;
+      const file = await downloadPornhubBuffer(info, {
         quality: options.quality || null,
-        maxBytes: options.maxBytes || 1024 * 1024 * 1024,
+        maxBytes,
         concurrency: options.concurrency || 4,
-        timeoutMs: options.timeoutMs || 180_000
+        timeoutMs
       });
-      const qualityLabel = file.quality ? `${String(file.quality).replace(/p$/i, "")}p` : "";
-      const sizeLabel = file.bytes ? `${(file.bytes / (1024 * 1024)).toFixed(1)} MB` : "";
-      const caption = [file.title || file.viewkey || "Pornhub Video", qualityLabel, sizeLabel]
-        .filter(Boolean)
-        .join(" · ");
-      await frame.sendVideo(file.buffer, caption, {
-        mimetype: file.mimeType || "video/mp4"
-      });
+      const caption =
+        typeof options.caption === "string" ? options.caption : buildPhCaption(info, file);
+      const asDocument = options.document !== false && options.asVideo !== true;
+
+      if (asDocument) {
+        const qTag = file.quality ? `_${String(file.quality).replace(/p$/i, "")}p` : "";
+        const ext = file.container === "ts" ? "ts" : "mp4";
+        const baseName = sanitizePhFileName(
+          info?.title || file.title || file.viewkey || info?.id,
+          file.viewkey || "pornhub"
+        );
+        const fileName = options.fileName || `${baseName}${qTag}.${ext}`;
+        await frame.sendDoc(file.buffer, {
+          fileName,
+          mimetype: file.mimeType || "video/mp4",
+          caption
+        });
+      } else {
+        await frame.sendVideo(file.buffer, caption, {
+          mimetype: file.mimeType || "video/mp4",
+          ...(info?.duration ? { seconds: Math.round(info.duration) } : {})
+        });
+      }
       await frame.react("✅").catch(() => {});
       return EVAL_HANDLED;
     } catch (err) {
@@ -371,6 +440,7 @@ export function createFramePh(frame) {
 
   framePhdl.send = sendPhVideo;
   framePhdl.dl = sendPhVideo;
+  framePhdl.doc = sendPhVideo;
   framePhdl.info = rawPhdl;
   framePhdl.buffer = rawPh.buffer;
   framePhdl.hls = rawPh.hls;
@@ -383,6 +453,7 @@ export function createFramePh(frame) {
 
   framePh.dl = sendPhVideo;
   framePh.send = sendPhVideo;
+  framePh.doc = sendPhVideo;
   framePh.phdl = framePhdl;
   framePh.video = rawPh.video;
   framePh.search = rawPh.search;
