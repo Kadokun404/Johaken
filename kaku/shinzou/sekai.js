@@ -9,7 +9,7 @@ import * as threadsMod from "../../scrape/threads.js";
 import * as lensMod from "../../scrape/lens.js";
 import * as deezerMod from "../../scrape/deezer.js";
 import * as iloveimgMod from "../../scrape/iloveimg.js";
-import * as y2mateMod from "../../scrape/y2mate.js";
+import y2mate from "../../scrape/y2mate.js";
 
 function makeCallable(fn, props = {}) {
   const wrapper = (...args) => fn(...args);
@@ -84,13 +84,6 @@ const deezer = makeCallable(deezerMod.scrapeDeezer, {
 const hd = makeCallable(iloveimgMod.upscaleImage, {
   ...iloveimgMod,
   upscale: iloveimgMod.upscaleImage
-});
-
-const y2mate = makeCallable(y2mateMod.scrapeY2mate, {
-  ...y2mateMod,
-  info: y2mateMod.getVideoInfo,
-  dl: y2mateMod.getDownloadLink,
-  download: y2mateMod.getDownloadLink
 });
 
 export const SCRAPE_GLOBALS = Object.freeze({

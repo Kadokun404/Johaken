@@ -6,6 +6,7 @@ import { SCRAPE_GLOBALS, installScrapeGlobals } from "#kaku/sekai.js";
 import apk, { downloadApkBuffer } from "../../scrape/apkpure.js";
 import ucs, { downloadUcShareBuffer } from "../../scrape/ucshare.js";
 import { downloadVideoBuffer as downloadXhamsterBuffer } from "../../scrape/xhamster.js";
+import { downloadY2mateBuffer } from "../../scrape/y2mate.js";
 
 installScrapeGlobals();
 
@@ -237,6 +238,96 @@ export function createFrameXh(frame) {
   return frameXh;
 }
 
+export function createFrameY2mate(frame) {
+  const rawY2mate = SCRAPE_GLOBALS.y2mate;
+
+  async function sendY2mate(input, opts = {}, defaultType = "mp3") {
+    let options;
+    if (typeof opts === "string") {
+      const tok = opts.trim().toLowerCase();
+      if (tok === "mp3" || tok === "audio" || tok === "music") {
+        options = { type: "mp3" };
+      } else if (tok === "mp4" || tok === "video") {
+        options = { type: "mp4" };
+      } else {
+        options = { type: defaultType, quality: opts };
+      }
+    } else {
+      options = opts || {};
+    }
+    const type = options.type || defaultType;
+
+    if (options.send === false) {
+      return rawY2mate.dl(input, { ...options, type });
+    }
+
+    void frame.react("⏳").catch(() => {});
+    try {
+      const file = await downloadY2mateBuffer(input, {
+        type,
+        quality: options.quality || null,
+        provider: options.provider || "auto",
+        maxBytes: options.maxBytes || 1024 * 1024 * 1024,
+        timeoutMs: options.timeoutMs || 180_000
+      });
+      const caption = [
+        file.title || file.videoId || "YouTube",
+        file.selectedFormat?.note || file.ext?.toUpperCase(),
+        file.size
+      ]
+        .filter(Boolean)
+        .join(" · ");
+
+      if (file.ext === "mp4" || String(file.mimetype || "").startsWith("video/")) {
+        await frame.sendVideo(file.buffer, caption, {
+          mimetype: file.mimetype || "video/mp4",
+          ...(file.duration ? { seconds: Math.round(file.duration) } : {})
+        });
+      } else {
+        await frame.sendAudio(file.buffer, {
+          mimetype: file.mimetype || "audio/mpeg",
+          ptt: false,
+          fileName: file.filename,
+          ...(file.duration ? { seconds: Math.round(file.duration) } : {})
+        });
+      }
+
+      await frame.react("✅").catch(() => {});
+      return EVAL_HANDLED;
+    } catch (err) {
+      await frame.react("❌").catch(() => {});
+      throw err;
+    }
+  }
+
+  async function frameY2mate(input, opts = {}) {
+    return rawY2mate(input, opts);
+  }
+
+  frameY2mate.mp3 = (input, opts) => sendY2mate(input, opts, "mp3");
+  frameY2mate.music = frameY2mate.mp3;
+  frameY2mate.audio = frameY2mate.mp3;
+  frameY2mate.mp4 = (input, opts) => sendY2mate(input, opts, "mp4");
+  frameY2mate.video = frameY2mate.mp4;
+  frameY2mate.dl = (input, opts) => sendY2mate(input, opts, "mp3");
+  frameY2mate.download = frameY2mate.dl;
+  frameY2mate.gs = (input, opts = {}) => {
+    const o =
+      typeof opts === "string"
+        ? opts.trim().toLowerCase() === "mp4" || opts.trim().toLowerCase() === "video"
+          ? { type: "mp4" }
+          : { type: "mp3" }
+        : opts || {};
+    return sendY2mate(input, { ...o, provider: "gs" }, o.type || "mp3");
+  };
+  frameY2mate.info = rawY2mate.info;
+  frameY2mate.search = rawY2mate.search;
+  frameY2mate.buffer = rawY2mate.buffer;
+  frameY2mate.isUrl = rawY2mate.isUrl;
+  frameY2mate.extractVideoId = rawY2mate.extractVideoId;
+  return frameY2mate;
+}
+
 export function formatValue(val) {
   return typeof val === "string"
     ? val
@@ -274,6 +365,7 @@ export function evalContext(frame) {
     ucs: createFrameUcs(frame),
     xh: frameXh,
     xhamster: frameXh,
+    y2mate: createFrameY2mate(frame),
     gc: (opts) => frame.runtime.gc(opts),
     collectGarbage: (opts) => frame.runtime.gc(opts),
     proto,
