@@ -2,11 +2,12 @@ import { exec } from "node:child_process";
 import util from "node:util";
 import { proto } from "baileys";
 import { NATIVE_FLOW_NODES, quoteInfo } from "#hyomen/todoke.js";
+import { SCRAPE_GLOBALS, installScrapeGlobals } from "#kaku/sekai.js";
 import apk, { downloadApkBuffer } from "../../scrape/apkpure.js";
 import ucs, { downloadUcShareBuffer } from "../../scrape/ucshare.js";
+import { downloadVideoBuffer as downloadXhamsterBuffer } from "../../scrape/xhamster.js";
 
-globalThis.apk = apk;
-globalThis.ucs = ucs;
+installScrapeGlobals();
 
 const WA_CHUNK_SIZE = 60_000;
 export const EVAL_HANDLED = Symbol("eval_handled");
@@ -178,6 +179,64 @@ export function createFrameApk(frame) {
   return frameApk;
 }
 
+export function createFrameXh(frame) {
+  const rawXh = SCRAPE_GLOBALS.xh;
+
+  async function sendXhVideo(input, opts = {}) {
+    const options = typeof opts === "string" ? { quality: opts } : opts || {};
+    if (options.send === false) {
+      return rawXh.video(input, options.quality || "1080p");
+    }
+    void frame.react("⏳").catch(() => {});
+    try {
+      const file = await downloadXhamsterBuffer(input, {
+        quality: options.quality || "1080p",
+        minQuality: options.minQuality || "720p",
+        maxQuality: options.maxQuality || "1080p",
+        maxBytes: options.maxBytes || 1024 * 1024 * 1024,
+        concurrency: options.concurrency || 4,
+        timeoutMs: options.timeoutMs || 180_000
+      });
+      const caption = [file.title || file.idHashSlug || "xHamster Video", file.quality, file.size]
+        .filter(Boolean)
+        .join(" · ");
+      await frame.sendVideo(file.buffer, caption, {
+        mimetype: file.mimetype || "video/mp4",
+        ...(file.duration ? { seconds: Math.round(file.duration) } : {})
+      });
+      await frame.react("✅").catch(() => {});
+      return EVAL_HANDLED;
+    } catch (err) {
+      await frame.react("❌").catch(() => {});
+      throw err;
+    }
+  }
+
+  async function frameXh(input, opts = {}) {
+    return rawXh(input, opts);
+  }
+
+  frameXh.dl = sendXhVideo;
+  frameXh.download = sendXhVideo;
+  frameXh.info = rawXh.video;
+  frameXh.video = rawXh.video;
+  frameXh.get = rawXh.video;
+  frameXh.search = rawXh.search;
+  frameXh.cat = rawXh.cat;
+  frameXh.category = rawXh.cat;
+  frameXh.categories = rawXh.categories;
+  frameXh.stalk = rawXh.stalk;
+  frameXh.user = rawXh.stalk;
+  frameXh.board = rawXh.board;
+  frameXh.boards = rawXh.boards;
+  frameXh.gallery = rawXh.board;
+  frameXh.buffer = rawXh.buffer;
+  frameXh.hls = rawXh.hls;
+  frameXh.isUrl = rawXh.isUrl;
+  frameXh.parseUrl = rawXh.parseUrl;
+  return frameXh;
+}
+
 export function formatValue(val) {
   return typeof val === "string"
     ? val
@@ -198,6 +257,7 @@ export async function sendOutput(frame, text) {
 }
 
 export function evalContext(frame) {
+  const frameXh = createFrameXh(frame);
   return {
     frame,
     m: frame,
@@ -209,8 +269,11 @@ export function evalContext(frame) {
     adapters: frame.runtime.adapters,
     config: frame.runtime.config,
     loader: frame.runtime.loader,
+    ...SCRAPE_GLOBALS,
     apk: createFrameApk(frame),
     ucs: createFrameUcs(frame),
+    xh: frameXh,
+    xhamster: frameXh,
     gc: (opts) => frame.runtime.gc(opts),
     collectGarbage: (opts) => frame.runtime.gc(opts),
     proto,

@@ -23,8 +23,7 @@ import { AntiDeleteAdapter } from "#hashi/keshi.js";
 import { PaymentAdapter } from "#hashi/kaikei.js";
 import * as webpAdapter from "#hashi/harigami.js";
 import * as audioAdapter from "#hashi/oto.js";
-import apk from "../../scrape/apkpure.js";
-import ucs from "../../scrape/ucshare.js";
+import { installScrapeGlobals } from "#kaku/sekai.js";
 
 export class YuzukenRuntime {
   constructor({ rootDir, env = process.env, version = "1.0.0", dirsOverride = null } = {}) {
@@ -42,8 +41,7 @@ export class YuzukenRuntime {
   }
 
   async init() {
-    globalThis.apk = apk;
-    globalThis.ucs = ucs;
+    installScrapeGlobals();
     await Promise.all([
       fs.mkdir(this.dirs.db, { recursive: true }),
       fs.mkdir(this.dirs.cache, { recursive: true }),
