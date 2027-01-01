@@ -654,7 +654,7 @@ async function readResponseBytesBounded(res, maxBytes) {
 
 async function downloadApkBuffer(
   input,
-  { format = "auto", maxBytes = 250 * 1024 * 1024, timeoutMs = 120_000 } = {}
+  { format = "auto", maxBytes = 1024 * 1024 * 1024, timeoutMs = 120_000 } = {}
 ) {
   const info =
     input && typeof input === "object" && input.downloadUrl

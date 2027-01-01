@@ -514,7 +514,7 @@ async function readResponseBytesBounded(res, maxBytes) {
 
 async function downloadUcShareBuffer(
   entryOrUrl,
-  { maxBytes = 100 * 1024 * 1024, headers = DOWNLOAD_HEADERS, timeoutMs = 60_000 } = {}
+  { maxBytes = 1024 * 1024 * 1024, headers = DOWNLOAD_HEADERS, timeoutMs = 60_000 } = {}
 ) {
   const isObj = Boolean(entryOrUrl && typeof entryOrUrl === "object");
   const entry = isObj ? entryOrUrl : null;

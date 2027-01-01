@@ -922,7 +922,7 @@ async function downloadVideoBuffer(
   {
     quality = null,
     concurrency = 4,
-    maxBytes = 100 * 1024 * 1024,
+    maxBytes = 1024 * 1024 * 1024,
     timeoutMs = 25_000,
   } = {}
 ) {

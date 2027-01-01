@@ -49,7 +49,7 @@ export function createFrameUcs(frame) {
       const fetched = await mapConcurrent(targets, 3, async (entry) => {
         try {
           return await downloadUcShareBuffer(entry, {
-            maxBytes: opts.maxBytes || 100 * 1024 * 1024,
+            maxBytes: opts.maxBytes || 1024 * 1024 * 1024,
             headers: data.downloadHeaders,
             timeoutMs: opts.timeoutMs || 60_000
           });
