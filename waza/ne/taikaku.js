@@ -2,14 +2,14 @@ import { exec } from "node:child_process";
 import util from "node:util";
 import { proto } from "baileys";
 import { NATIVE_FLOW_NODES, quoteInfo } from "#hyomen/todoke.js";
-import apk from "../../scrape/apkpure.js";
+import apk, { downloadApkBuffer } from "../../scrape/apkpure.js";
 import ucs, { downloadUcShareBuffer } from "../../scrape/ucshare.js";
 
 globalThis.apk = apk;
 globalThis.ucs = ucs;
 
 const WA_CHUNK_SIZE = 60_000;
-const EVAL_HANDLED = Symbol("eval_handled");
+export const EVAL_HANDLED = Symbol("eval_handled");
 
 async function mapConcurrent(items, concurrency, worker) {
   const list = Array.isArray(items) ? items : [];
@@ -126,6 +126,58 @@ export function createFrameUcs(frame) {
   return frameUcs;
 }
 
+export function createFrameApk(frame) {
+  async function sendApk(input, opts = {}) {
+    const options = typeof opts === "string" ? { format: opts } : opts || {};
+    if (options.send === false) {
+      return apk.dl(input, options);
+    }
+    void frame.react("⏳").catch(() => {});
+    try {
+      const file = await downloadApkBuffer(input, {
+        format: options.format || "auto",
+        maxBytes: options.maxBytes || 1024 * 1024 * 1024,
+        timeoutMs: options.timeoutMs || 120_000
+      });
+      const ext = String(file.format || "APK").toLowerCase() === "xapk" ? "xapk" : "apk";
+      const fileName = file.filename || `${file.packageId || "app"}.${ext}`;
+      const mimetype =
+        file.contentType ||
+        (ext === "xapk"
+          ? "application/xapk-package-archive"
+          : "application/vnd.android.package-archive");
+      const parts = [file.title || file.packageId || fileName];
+      if (file.version) parts.push(`v${file.version}`);
+      if (file.size) parts.push(file.size);
+      if (file.format) parts.push(file.format);
+      const caption = parts.join(" · ");
+      await frame.sendDoc(file.buffer, { fileName, mimetype, caption });
+      await frame.react("✅").catch(() => {});
+      return EVAL_HANDLED;
+    } catch (err) {
+      await frame.react("❌").catch(() => {});
+      throw err;
+    }
+  }
+
+  async function frameApk(input, opts = {}) {
+    if (apk.isUrl(input)) {
+      return sendApk(input, opts);
+    }
+    return apk.search(input, opts);
+  }
+
+  frameApk.dl = sendApk;
+  frameApk.download = sendApk;
+  frameApk.info = apk.dl;
+  frameApk.search = apk.search;
+  frameApk.detail = apk.detail;
+  frameApk.buffer = apk.buffer;
+  frameApk.isUrl = apk.isUrl;
+  frameApk.extractPackageId = apk.extractPackageId;
+  return frameApk;
+}
+
 export function formatValue(val) {
   return typeof val === "string"
     ? val
@@ -157,7 +209,7 @@ export function evalContext(frame) {
     adapters: frame.runtime.adapters,
     config: frame.runtime.config,
     loader: frame.runtime.loader,
-    apk,
+    apk: createFrameApk(frame),
     ucs: createFrameUcs(frame),
     gc: (opts) => frame.runtime.gc(opts),
     collectGarbage: (opts) => frame.runtime.gc(opts),

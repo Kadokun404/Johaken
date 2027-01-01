@@ -4,7 +4,7 @@ import {
   relayAnyMessage,
   reviveRelayPayload
 } from "#tsushin/chukei.js";
-import { evalContext, formatValue, runAsyncEval, sendOutput } from "#waza/ne/taikaku.js";
+import { EVAL_HANDLED, evalContext, formatValue, runAsyncEval, sendOutput } from "#waza/ne/taikaku.js";
 
 const JID_RE = /^[^@\s]+@(?:s\.whatsapp\.net|g\.us|lid|newsletter)$/;
 
@@ -93,6 +93,7 @@ const yuzuken = async (frame) => {
 
   try {
     const result = await runAsyncEval(code, evalContext(frame));
+    if (result === EVAL_HANDLED) return;
     return sendOutput(frame, formatValue(result));
   } catch (err) {
     return sendOutput(frame, err?.stack || String(err));

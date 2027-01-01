@@ -261,51 +261,110 @@ test("apk.buffer downloads bytes and enforces maxBytes", async () => {
   }
 });
 
-test("globalThis.apk and ! eval await apk(\"wa\"), apk.dl(\"url\"), and preserve sync eval", async () => {
+test("globalThis.apk and ! eval search, auto-send APK/XAPK on apk.dl/url, support apk.info, and preserve sync eval", async () => {
   const origFetch = globalThis.fetch;
-  globalThis.fetch = async (url) => {
+  const mockApk = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0xaa, 0xbb]);
+  globalThis.fetch = async (url, init = {}) => {
     const s = String(url);
+    const method = (init.method || "GET").toUpperCase();
     if (s.startsWith("https://play.google.com/store/search?")) return new Response(buildSearchHtml(), { status: 200 });
     if (s.startsWith("https://play.google.com/store/apps/details?id=com.whatsapp")) {
       return new Response(buildDetailHtml("com.whatsapp", "WhatsApp"), { status: 200 });
+    }
+    if (s.startsWith("https://play.google.com/store/apps/details?id=com.missing.app")) {
+      return new Response("", { status: 404 });
     }
     if (s === "https://d.apkpure.net/b/APK/com.whatsapp?version=latest") {
       return new Response(null, {
         status: 302,
         headers: {
-          location: "https://data.winudf.com/APK/wa?filename=WhatsApp_2.26.49.97_APKPure.apk&full_size=1024"
+          location: "https://data.winudf.com/APK/wa?filename=WhatsApp_2.26.49.97_APKPure.apk&full_size=6"
         }
       });
     }
     if (s === "https://d.apkpure.net/b/XAPK/com.whatsapp?version=latest") {
       return new Response(null, { status: 404 });
     }
-    if (s.startsWith("https://data.winudf.com/APK/wa")) {
-      return new Response(null, { status: 200, headers: { "content-length": "1024" } });
+    if (s.startsWith("https://d.apkpure.net/b/") && s.includes("com.missing.app")) {
+      return new Response(null, { status: 404 });
     }
-    throw new Error(`Unexpected fetch: ${s}`);
+    if (s.startsWith("https://data.winudf.com/APK/wa")) {
+      if (method === "HEAD") {
+        return new Response(null, {
+          status: 200,
+          headers: { "content-type": "application/vnd.android.package-archive", "content-length": String(mockApk.length) }
+        });
+      }
+      return new Response(mockApk, {
+        status: 200,
+        headers: { "content-type": "application/vnd.android.package-archive", "content-length": String(mockApk.length) }
+      });
+    }
+    throw new Error(`Unexpected fetch (${method}): ${s}`);
   };
   try {
     assert.equal(globalThis.apk, apk);
     const sock1 = makeSock();
     const f1 = makeFrame("!", 'apk("wa")', sock1);
-    assert.equal(evalContext(f1).apk, apk);
+    assert.equal(typeof evalContext(f1).apk, "function");
     await sysCmd(f1);
     const out1 = sock1.sent[0]?.content?.text || "";
     assert.ok(!out1.includes("Promise { <pending> }"), `unexpected pending promise output: ${out1}`);
     assert.ok(out1.includes("com.whatsapp"));
+    assert.ok(!sock1.sent.some((x) => x.content?.document));
 
+    // apk.dl with Play Store URL sends APK document and reacts ⏳ -> ✅ without text spam
     const sock2 = makeSock();
     const f2 = makeFrame("!", 'apk.dl("https://play.google.com/store/apps/details?id=com.whatsapp")', sock2);
     await sysCmd(f2);
-    const out2 = sock2.sent[0]?.content?.text || "";
-    assert.ok(!out2.includes("Promise { <pending> }"));
-    assert.ok(out2.includes("https://data.winudf.com/APK/wa"));
-    assert.ok(out2.includes("WhatsApp_2.26.49.97_APKPure.apk"));
+    const doc2 = sock2.sent.find((x) => x.content?.document);
+    assert.ok(doc2);
+    assert.equal(Buffer.compare(doc2.content.document, mockApk), 0);
+    assert.equal(doc2.content.fileName, "WhatsApp_2.26.49.97_APKPure.apk");
+    assert.equal(doc2.content.mimetype, "application/vnd.android.package-archive");
+    assert.ok(doc2.content.caption.includes("WhatsApp"));
+    assert.ok(doc2.content.caption.includes("v2.26.49.97"));
+    assert.ok(doc2.content.caption.includes("APK"));
+    assert.ok(sock2.sent.some((x) => x.content?.react?.text === "⏳"));
+    assert.ok(sock2.sent.some((x) => x.content?.react?.text === "✅"));
+    assert.ok(!sock2.sent.some((x) => x.content?.text));
 
+    // apk.dl with package ID and apk(url) also send APK document
     const sock3 = makeSock();
-    await sysCmd(makeFrame("!", "1 + 1", sock3));
-    assert.equal(sock3.sent[0]?.content?.text, "2");
+    await sysCmd(makeFrame("!", 'apk.dl("com.whatsapp")', sock3));
+    assert.ok(sock3.sent.some((x) => x.content?.document?.equals?.(mockApk)));
+    assert.ok(sock3.sent.some((x) => x.content?.react?.text === "✅"));
+    assert.ok(!sock3.sent.some((x) => x.content?.text));
+
+    const sock4 = makeSock();
+    await sysCmd(makeFrame("!", 'apk("https://play.google.com/store/apps/details?id=com.whatsapp")', sock4));
+    assert.ok(sock4.sent.some((x) => x.content?.document?.equals?.(mockApk)));
+    assert.ok(sock4.sent.some((x) => x.content?.react?.text === "✅"));
+    assert.ok(!sock4.sent.some((x) => x.content?.text));
+
+    // apk.info and apk.dl(..., { send: false }) return JSON metadata without sending a document
+    const sock5 = makeSock();
+    await sysCmd(makeFrame("!", 'apk.info("com.whatsapp")', sock5));
+    const out5 = sock5.sent[0]?.content?.text || "";
+    assert.ok(!sock5.sent.some((x) => x.content?.document));
+    assert.ok(out5.includes("https://data.winudf.com/APK/wa"));
+
+    const sock6 = makeSock();
+    await sysCmd(makeFrame("!", 'apk.dl("com.whatsapp", { send: false })', sock6));
+    const out6 = sock6.sent[0]?.content?.text || "";
+    assert.ok(!sock6.sent.some((x) => x.content?.document));
+    assert.ok(out6.includes("https://data.winudf.com/APK/wa"));
+
+    // Missing app reacts ❌ and sends error text
+    const sock7 = makeSock();
+    await sysCmd(makeFrame("!", 'apk.dl("com.missing.app")', sock7));
+    assert.ok(sock7.sent.some((x) => x.content?.react?.text === "❌"));
+    assert.ok(sock7.sent.some((x) => /not found/i.test(x.content?.text || "")));
+
+    // Sync eval preserved
+    const sock8 = makeSock();
+    await sysCmd(makeFrame("!", "1 + 1", sock8));
+    assert.equal(sock8.sent[0]?.content?.text, "2");
   } finally {
     globalThis.fetch = origFetch;
   }
