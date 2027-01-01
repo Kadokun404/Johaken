@@ -46,11 +46,22 @@ const xnxx = makeCallable(xnxxMod.scrapeXnxx, {
 
 const ph = makeCallable(phMod.scrapePornhub, {
   ...phMod,
+  dl: phMod.phdl,
   search: phMod.searchVideos,
   tag: phMod.searchByTag,
   video: phMod.getVideo,
   hls: phMod.resolveHlsPlaylist,
   buffer: phMod.downloadVideoBuffer
+});
+
+const phdl = makeCallable(phMod.phdl, {
+  ...phMod,
+  dl: phMod.phdl,
+  video: phMod.getVideo,
+  buffer: phMod.downloadVideoBuffer,
+  hls: phMod.resolveHlsPlaylist,
+  search: phMod.searchVideos,
+  tag: phMod.searchByTag
 });
 
 const sfile = makeCallable(sfileMod.scrapeSfile, {
@@ -96,6 +107,7 @@ export const SCRAPE_GLOBALS = Object.freeze({
   xnxx,
   ph,
   pornhub: ph,
+  phdl,
   sfile,
   threads,
   lens,

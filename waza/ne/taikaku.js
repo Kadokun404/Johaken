@@ -7,6 +7,7 @@ import apk, { downloadApkBuffer } from "../../scrape/apkpure.js";
 import ucs, { downloadUcShareBuffer } from "../../scrape/ucshare.js";
 import { downloadVideoBuffer as downloadXhamsterBuffer } from "../../scrape/xhamster.js";
 import { downloadY2mateBuffer } from "../../scrape/y2mate.js";
+import { downloadVideoBuffer as downloadPornhubBuffer } from "../../scrape/pornhub.js";
 
 installScrapeGlobals();
 
@@ -328,6 +329,69 @@ export function createFrameY2mate(frame) {
   return frameY2mate;
 }
 
+export function createFramePh(frame) {
+  const rawPh = SCRAPE_GLOBALS.ph;
+  const rawPhdl = SCRAPE_GLOBALS.phdl;
+
+  async function sendPhVideo(input, opts = {}) {
+    const options = typeof opts === "string" ? { quality: opts } : opts || {};
+    if (options.send === false) {
+      return rawPhdl(input, options);
+    }
+    void frame.react("⏳").catch(() => {});
+    try {
+      const file = await downloadPornhubBuffer(input, {
+        quality: options.quality || null,
+        maxBytes: options.maxBytes || 1024 * 1024 * 1024,
+        concurrency: options.concurrency || 4,
+        timeoutMs: options.timeoutMs || 180_000
+      });
+      const qualityLabel = file.quality ? `${String(file.quality).replace(/p$/i, "")}p` : "";
+      const sizeLabel = file.bytes ? `${(file.bytes / (1024 * 1024)).toFixed(1)} MB` : "";
+      const caption = [file.title || file.viewkey || "Pornhub Video", qualityLabel, sizeLabel]
+        .filter(Boolean)
+        .join(" · ");
+      await frame.sendVideo(file.buffer, caption, {
+        mimetype: file.mimeType || "video/mp4"
+      });
+      await frame.react("✅").catch(() => {});
+      return EVAL_HANDLED;
+    } catch (err) {
+      await frame.react("❌").catch(() => {});
+      throw err;
+    }
+  }
+
+  async function framePhdl(input, opts = {}) {
+    if (opts && typeof opts === "object" && opts.send === true) {
+      return sendPhVideo(input, opts);
+    }
+    return rawPhdl(input, opts);
+  }
+
+  framePhdl.send = sendPhVideo;
+  framePhdl.dl = sendPhVideo;
+  framePhdl.info = rawPhdl;
+  framePhdl.buffer = rawPh.buffer;
+  framePhdl.hls = rawPh.hls;
+  framePhdl.search = rawPh.search;
+  framePhdl.tag = rawPh.tag;
+
+  async function framePh(input, opts = {}) {
+    return rawPh(input, opts);
+  }
+
+  framePh.dl = sendPhVideo;
+  framePh.send = sendPhVideo;
+  framePh.phdl = framePhdl;
+  framePh.video = rawPh.video;
+  framePh.search = rawPh.search;
+  framePh.tag = rawPh.tag;
+  framePh.buffer = rawPh.buffer;
+  framePh.hls = rawPh.hls;
+  return { framePh, framePhdl };
+}
+
 export function formatValue(val) {
   return typeof val === "string"
     ? val
@@ -349,6 +413,7 @@ export async function sendOutput(frame, text) {
 
 export function evalContext(frame) {
   const frameXh = createFrameXh(frame);
+  const { framePh, framePhdl } = createFramePh(frame);
   return {
     frame,
     m: frame,
@@ -365,6 +430,9 @@ export function evalContext(frame) {
     ucs: createFrameUcs(frame),
     xh: frameXh,
     xhamster: frameXh,
+    ph: framePh,
+    pornhub: framePh,
+    phdl: framePhdl,
     y2mate: createFrameY2mate(frame),
     gc: (opts) => frame.runtime.gc(opts),
     collectGarbage: (opts) => frame.runtime.gc(opts),

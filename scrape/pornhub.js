@@ -584,8 +584,101 @@ async function searchByTag(tag, opts = {}) {
   };
 }
 
+const STANDARD_16_9 = {
+  2160: [3840, 2160],
+  1440: [2560, 1440],
+  1080: [1920, 1080],
+  720: [1280, 720],
+  480: [852, 480],
+  360: [640, 360],
+  240: [426, 240],
+  144: [256, 144],
+};
+
+function resolveDimensions(qualityNum, rawWidth, rawHeight, dimMap) {
+  const w = Number(rawWidth);
+  const h = Number(rawHeight);
+  if (Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0) {
+    return { width: Math.round(w), height: Math.round(h) };
+  }
+  if (dimMap && dimMap.has(qualityNum)) {
+    return dimMap.get(qualityNum);
+  }
+  if (STANDARD_16_9[qualityNum]) {
+    const [sw, sh] = STANDARD_16_9[qualityNum];
+    return { width: sw, height: sh };
+  }
+  return { width: null, height: qualityNum || null };
+}
+
+function parseIsoDuration(iso) {
+  const s = String(iso || "").trim();
+  const m = s.match(/^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/i);
+  if (!m) return null;
+  const total =
+    (Number(m[1]) || 0) * 3600 + (Number(m[2]) || 0) * 60 + (Number(m[3]) || 0);
+  return total > 0 ? total : null;
+}
+
+function parseLdJsonVideo(html) {
+  const re = /<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let m;
+  while ((m = re.exec(String(html || ""))) !== null) {
+    let parsed;
+    try {
+      parsed = JSON.parse(m[1].trim());
+    } catch {
+      continue;
+    }
+    const items = Array.isArray(parsed) ? parsed : [parsed];
+    const vid = items.find(
+      (it) => it && typeof it === "object" && /VideoObject/i.test(String(it["@type"] || ""))
+    );
+    if (!vid) continue;
+
+    let views = null;
+    let likes = null;
+    const stats = Array.isArray(vid.interactionStatistic)
+      ? vid.interactionStatistic
+      : vid.interactionStatistic
+        ? [vid.interactionStatistic]
+        : [];
+    for (const st of stats) {
+      const iType = String(st?.interactionType || st?.interactionType?.["@type"] || "");
+      const count = parseNumberText(String(st?.userInteractionCount ?? ""));
+      if (count === null) continue;
+      if (/WatchAction/i.test(iType)) views = count;
+      else if (/LikeAction/i.test(iType)) likes = count;
+    }
+
+    const authorObj =
+      vid.author && typeof vid.author === "object"
+        ? {
+            name: vid.author.name ? decodeHtml(vid.author.name) : null,
+            url: vid.author.url ? toAbsUrl(vid.author.url) : null,
+          }
+        : typeof vid.author === "string"
+          ? { name: decodeHtml(vid.author), url: null }
+          : null;
+
+    const thumbRaw = Array.isArray(vid.thumbnailUrl) ? vid.thumbnailUrl[0] : vid.thumbnailUrl;
+    return {
+      name: vid.name ? decodeHtml(vid.name) : null,
+      description: vid.description ? decodeHtml(vid.description) : null,
+      uploadDate: vid.uploadDate ? String(vid.uploadDate).trim() : null,
+      duration: vid.duration ? parseIsoDuration(vid.duration) : null,
+      thumbnailUrl: thumbRaw ? toAbsUrl(thumbRaw) : null,
+      contentUrl: vid.contentUrl ? toAbsUrl(vid.contentUrl) : null,
+      author: authorObj && (authorObj.name || authorObj.url) ? authorObj : null,
+      views,
+      likes,
+    };
+  }
+  return null;
+}
+
 function parseLinkList(html, wrapperClass) {
-  const re = new RegExp(`class="[^"]*\\b${wrapperClass}\\b[^"]*"([\\s\\S]{0,4000})<\\/div>`, "i");
+  const re = new RegExp(`class="[^"]*\\b${wrapperClass}\\b[^"]*"([\\s\\S]{0,4000}?)<\\/div>`, "i");
   const block = String(html || "").match(re)?.[1] || "";
   if (!block) return [];
   const items = [];
@@ -603,16 +696,55 @@ function parseLinkList(html, wrapperClass) {
   return items;
 }
 
+function parseLinkObjects(html, wrapperClass) {
+  const re = new RegExp(`class="[^"]*\\b${wrapperClass}\\b[^"]*"([\\s\\S]{0,6000}?)<\\/div>`, "i");
+  const block = String(html || "").match(re)?.[1] || "";
+  if (!block) return [];
+  const items = [];
+  const seen = new Set();
+  const aRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = aRe.exec(block)) !== null) {
+    const name = stripTags(m[2]);
+    if (!name || /^\+$/.test(name) || /suggest/i.test(name)) continue;
+    const url = toAbsUrl(parseAttr(m[1], "href"));
+    const key = `${name.toLowerCase()}|${url || ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push({ name, url });
+  }
+  return items;
+}
+
+function parseMetaTag(html, attrName, attrVal) {
+  const re1 = new RegExp(
+    `<meta\\b[^>]*${attrName}=["']${attrVal}["'][^>]*content=["']([^"']*)["'][^>]*>`,
+    "i"
+  );
+  const re2 = new RegExp(
+    `<meta\\b[^>]*content=["']([^"']*)["'][^>]*${attrName}=["']${attrVal}["'][^>]*>`,
+    "i"
+  );
+  const m = String(html || "").match(re1) || String(html || "").match(re2);
+  return m ? decodeHtml(m[1]).trim() : null;
+}
+
 function parseVideoDetailMeta(html, fv, videoId, viewkey) {
+  const ld = parseLdJsonVideo(html);
+  const metaDescription =
+    parseMetaTag(html, "name", "description") || parseMetaTag(html, "property", "og:description");
+  const ogImage = parseMetaTag(html, "property", "og:image");
+
   const viewsText =
     html.match(/<div\b[^>]*class="[^"]*\bviews\b[^"]*"[^>]*>\s*<span\b[^>]*class="[^"]*\bcount\b[^"]*"[^>]*>([^<]+)<\/span>/i)?.[1] ||
     null;
   const views = viewsText ? stripTags(viewsText) : null;
-  const viewsCount = parseNumberText(views);
+  const viewsCount = ld?.views ?? parseNumberText(views) ?? null;
 
   const votesUpTag = html.match(/<(?:span|div)\b[^>]*class="[^"]*\bvotesUp\b[^"]*"[^>]*>([^<]*)<\/(?:span|div)>/i);
   const likesRaw = votesUpTag ? parseAttr(votesUpTag[0], "data-rating") || stripTags(votesUpTag[1]) : null;
-  const likes = likesRaw ? parseNumberText(likesRaw) : null;
+  const parsedLikes = likesRaw ? parseNumberText(likesRaw) : null;
+  const likes = ld?.likes ?? parsedLikes ?? null;
 
   const votesDownTag = html.match(/<(?:span|div)\b[^>]*class="[^"]*\bvotesDown\b[^"]*"[^>]*>([^<]*)<\/(?:span|div)>/i);
   const dislikesRaw = votesDownTag ? parseAttr(votesDownTag[0], "data-rating") || stripTags(votesDownTag[1]) : null;
@@ -658,39 +790,59 @@ function parseVideoDetailMeta(html, fv, videoId, viewkey) {
     performers.push({ name, url: href });
   }
 
-  const durationSeconds = Number.isFinite(Number(fv.video_duration)) ? Number(fv.video_duration) : null;
+  const durationSeconds = Number.isFinite(Number(fv.video_duration))
+    ? Number(fv.video_duration)
+    : ld?.duration ?? null;
   const isHD = fv.isHD === true || fv.isHD === "true" || fv.isHD === 1 || fv.isHD === "1";
   const isVR = fv.isVR === true || fv.isVR === "true" || fv.isVR === 1 || fv.isVR === "1";
   const isVertical =
     fv.isVertical === true || fv.isVertical === "true" || fv.isVertical === 1 || fv.isVertical === "1";
 
+  const cover = toAbsUrl(fv.image_url) || ld?.thumbnailUrl || ogImage || null;
+  const channel = uploader
+    ? { name: uploader.name, url: uploader.url }
+    : ld?.author || null;
+
   return {
     id: videoId || null,
     viewkey,
     url: `${ORIGIN}/view_video.php?viewkey=${viewkey}`,
-    title: fv.video_title ? decodeHtml(fv.video_title) : null,
+    title: fv.video_title ? decodeHtml(fv.video_title) : ld?.name || null,
     durationSeconds,
-    duration: formatDuration(durationSeconds),
-    thumbnail: toAbsUrl(fv.image_url),
+    durationText: formatDuration(durationSeconds),
+    uploadDate: ld?.uploadDate || null,
+    description: ld?.description || metaDescription || null,
+    cover,
+    thumbnail: cover,
     isHD,
     isVR,
     isVertical,
-    views,
+    viewsText: views,
     viewsCount,
     likes,
     dislikes,
     rating,
     added,
+    channel,
     uploader,
+    pornstars: performers,
     performers,
     tags: parseLinkList(html, "tagsWrapper"),
-    categories: parseLinkList(html, "categoriesWrapper"),
+    categories: parseLinkObjects(html, "categoriesWrapper"),
+    ldContentUrl: ld?.contentUrl || null,
   };
 }
 
-async function probeMp4Media(mp4Defs, { pageUrl, cookie, timeoutMs }) {
-  const mp4 = [];
+async function probeMp4Media(mp4Defs, { pageUrl, cookie, dimMap, timeoutMs }) {
+  const streams = [];
   const seen = new Set();
+  let inlineMp4 = null;
+  let pageOrigin = ORIGIN;
+  try {
+    pageOrigin = new URL(pageUrl).origin;
+  } catch {
+    pageOrigin = ORIGIN;
+  }
 
   for (const def of mp4Defs) {
     const rawUrl = toAbsUrl(def.videoUrl);
@@ -704,7 +856,11 @@ async function probeMp4Media(mp4Defs, { pageUrl, cookie, timeoutMs }) {
             "Accept-Language": "en-US,en;q=0.9",
             Accept: "application/json, text/javascript, */*; q=0.01",
             "X-Requested-With": "XMLHttpRequest",
+            Origin: pageOrigin,
             Referer: pageUrl,
+            "Sec-Fetch-Dest": "empty",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Site": "same-origin",
             ...(cookie ? { Cookie: cookie } : {}),
           },
           redirect: "manual",
@@ -713,50 +869,56 @@ async function probeMp4Media(mp4Defs, { pageUrl, cookie, timeoutMs }) {
         if (res.status !== 200) continue;
         const ct = String(res.headers.get("content-type") || "");
         const body = await res.text();
-        if (!ct.includes("json") && !body.trim().startsWith("[")) continue;
+        if (!ct.includes("json") && !body.trim().startsWith("[") && !body.trim().startsWith("{")) continue;
         const parsed = JSON.parse(body);
-        if (!Array.isArray(parsed)) continue;
-        for (const item of parsed) {
+        const list = Array.isArray(parsed)
+          ? parsed
+          : Array.isArray(parsed?.mediaDefinitions)
+            ? parsed.mediaDefinitions
+            : [];
+        for (const item of list) {
           const itemUrl = toAbsUrl(item?.videoUrl);
           if (!itemUrl || seen.has(itemUrl)) continue;
           seen.add(itemUrl);
-          const height = parseQualityHeight(item.quality);
-          mp4.push({
-            quality: height ? `${height}p` : String(item.quality || "auto"),
-            height,
+          const qNum = parseQualityHeight(item.quality);
+          const { width, height } = resolveDimensions(qNum, item.width, item.height, dimMap);
+          streams.push({
             format: "mp4",
-            container: "mp4",
-            mimeType: "video/mp4",
+            quality: qNum ? String(qNum) : String(item.quality || "auto"),
+            width,
+            height,
             url: itemUrl,
           });
         }
       } catch {
-        // Non-fatal: remote get_media endpoint commonly redirects or returns HTML.
+        // Non-fatal: remote get_media endpoint commonly redirects or returns HTML on datacenter IPs.
       }
       continue;
     }
 
+    if (!inlineMp4) inlineMp4 = rawUrl;
     if (seen.has(rawUrl)) continue;
     seen.add(rawUrl);
-    const height = parseQualityHeight(def.quality);
-    mp4.push({
-      quality: height ? `${height}p` : String(def.quality || "auto"),
-      height,
+    const qNum = parseQualityHeight(def.quality);
+    const { width, height } = resolveDimensions(qNum, def.width, def.height, dimMap);
+    streams.push({
       format: "mp4",
-      container: "mp4",
-      mimeType: "video/mp4",
+      quality: qNum ? String(qNum) : String(def.quality || "auto"),
+      width,
+      height,
       url: rawUrl,
     });
   }
 
-  mp4.sort((a, b) => (b.height || 0) - (a.height || 0));
-  return mp4;
+  streams.sort((a, b) => parseQualityHeight(b.quality) - parseQualityHeight(a.quality));
+  return { streams, inlineMp4 };
 }
 
 async function getVideo(
   input,
-  { resolveHls = true, includeSegments = false, tryMp4 = true, timeoutMs = 20_000 } = {}
+  { resolveHls = false, includeSegments = false, tryMp4 = true, timeoutMs = 20_000 } = {}
 ) {
+  const started = Date.now();
   const viewkey = extractViewkey(input);
   if (!viewkey) throw new Error(`Invalid Pornhub video URL or viewkey: ${input}`);
 
@@ -801,30 +963,47 @@ async function getVideo(
       !Array.isArray(d.quality)
   );
 
-  const mp4 = tryMp4 && mp4Defs.length ? await probeMp4Media(mp4Defs, { pageUrl, cookie: sessionCookie, timeoutMs }) : [];
-
+  // Build dimension map from HLS definitions first (swap only if invalid)
+  const dimMap = new Map();
   const hlsSeen = new Set();
   const hlsBase = [];
   for (const def of hlsDefs) {
     const masterUrl = toAbsUrl(def.videoUrl);
     if (!masterUrl || hlsSeen.has(masterUrl)) continue;
     hlsSeen.add(masterUrl);
-    const height = parseQualityHeight(def.quality);
+    const qNum = parseQualityHeight(def.quality);
+    let w = Number(def.width) || 0;
+    let h = Number(def.height) || 0;
+    // Pornhub flashvars sometimes stores landscape width/height swapped relative to 16:9
+    if (w > 0 && h > 0 && w < h && qNum > 0 && w === qNum && STANDARD_16_9[qNum]) {
+      const tmp = w;
+      w = h;
+      h = tmp;
+    }
+    const dims = resolveDimensions(qNum, w, h, null);
+    if (qNum > 0 && dims.width && dims.height) {
+      dimMap.set(qNum, dims);
+    }
     hlsBase.push({
-      quality: height ? `${height}p` : String(def.quality || "auto"),
-      height,
       format: "hls",
-      defaultQuality: Boolean(def.defaultQuality),
-      masterUrl,
+      quality: qNum ? String(qNum) : String(def.quality || "auto"),
+      width: dims.width,
+      height: dims.height,
+      url: masterUrl,
     });
   }
-  hlsBase.sort((a, b) => (b.height || 0) - (a.height || 0));
+  hlsBase.sort((a, b) => parseQualityHeight(b.quality) - parseQualityHeight(a.quality));
+
+  const { streams, inlineMp4: probedInlineMp4 } =
+    tryMp4 && mp4Defs.length
+      ? await probeMp4Media(mp4Defs, { pageUrl, cookie: sessionCookie, dimMap, timeoutMs })
+      : { streams: [], inlineMp4: null };
 
   let hls = hlsBase;
   if (resolveHls && hlsBase.length > 0) {
     const settled = await Promise.allSettled(
       hlsBase.map((entry) =>
-        resolveHlsPlaylist(entry.masterUrl, {
+        resolveHlsPlaylist(entry.url, {
           referer: `${ORIGIN}/`,
           includeSegments,
           timeoutMs,
@@ -834,45 +1013,124 @@ async function getVideo(
     hls = hlsBase.map((entry, idx) => {
       const outcome = settled[idx];
       if (outcome.status === "fulfilled") {
-        return { ...entry, ...outcome.value };
+        return { ...entry, masterUrl: entry.url, ...outcome.value, url: entry.url };
       }
       return {
         ...entry,
+        masterUrl: entry.url,
         playlistUrl: null,
         error: outcome.reason?.message || String(outcome.reason),
       };
     });
   }
 
-  const bestStream =
-    mp4.length > 0
-      ? mp4[0]
-      : hls.find((h) => h.playlistUrl) || hls[0] || null;
-
   const meta = parseVideoDetailMeta(html, fv, fvDecl[1], viewkey);
+  let inlineMp4 = probedInlineMp4;
+  if (meta.ldContentUrl && /\.mp4(?:[?#]|$)/i.test(meta.ldContentUrl)) {
+    if (!inlineMp4) inlineMp4 = meta.ldContentUrl;
+    if (!streams.length) {
+      const qNum = parseQualityHeight(meta.ldContentUrl);
+      const dims = resolveDimensions(qNum, 0, 0, dimMap);
+      streams.push({
+        format: "mp4",
+        quality: qNum ? String(qNum) : "auto",
+        width: dims.width,
+        height: dims.height,
+        url: meta.ldContentUrl,
+      });
+    }
+  }
+
+  const mp4 = inlineMp4 || streams[0]?.url || null;
+  const bestStream =
+    streams.length > 0 ? streams[0] : hls.find((h) => h.playlistUrl) || hls[0] || null;
   const related = parseVideoCards(html, { limit: 12, excludeViewkey: viewkey });
 
   return {
-    ...meta,
-    mp4,
+    type: "video",
+    source: "pornhub",
+    id: viewkey,
+    videoId: fvDecl[1] || null,
+    viewkey,
+    url: `${ORIGIN}/view_video.php?viewkey=${viewkey}`,
+    via: "direct",
+    title: meta.title,
+    duration: meta.durationSeconds,
+    durationSeconds: meta.durationSeconds,
+    durationText: meta.durationText,
+    uploadDate: meta.uploadDate,
+    views: meta.viewsCount,
+    viewsText: meta.viewsText,
+    likes: meta.likes,
+    dislikes: meta.dislikes,
+    rating: meta.rating,
+    added: meta.added,
+    description: meta.description,
+    cover: meta.cover,
+    thumbnail: meta.cover,
+    isHD: meta.isHD,
+    isVR: meta.isVR,
+    isVertical: meta.isVertical,
+    channel: meta.channel,
+    uploader: meta.uploader,
+    pornstars: meta.pornstars,
+    performers: meta.pornstars,
+    categories: meta.categories,
+    tags: meta.tags,
+    streams,
     hls,
+    mp4,
     bestStream,
     related,
     downloadHeaders: { ...DOWNLOAD_HEADERS },
+    elapsedMs: Date.now() - started,
   };
+}
+
+async function phdl(input, opts = {}) {
+  const v = await getVideo(input, { resolveHls: false, tryMp4: true, ...opts });
+  return {
+    type: "video",
+    source: "pornhub",
+    id: v.id,
+    url: v.url,
+    via: v.via,
+    title: v.title,
+    duration: v.duration,
+    uploadDate: v.uploadDate,
+    views: v.views,
+    likes: v.likes,
+    description: v.description,
+    cover: v.cover,
+    channel: v.channel,
+    pornstars: v.pornstars,
+    categories: v.categories,
+    tags: v.tags,
+    streams: v.streams,
+    hls: v.hls,
+    mp4: v.mp4,
+    elapsedMs: v.elapsedMs,
+  };
+}
+
+function getStreamRank(s) {
+  return parseQualityHeight(s?.quality) || Number(s?.height) || 0;
 }
 
 function selectStream(streams, quality) {
   if (!Array.isArray(streams) || streams.length === 0) return null;
-  const sorted = [...streams].sort((a, b) => (b.height || 0) - (a.height || 0));
+  const sorted = [...streams].sort((a, b) => getStreamRank(b) - getStreamRank(a));
   if (quality === null || quality === undefined || quality === "") return sorted[0];
 
   const target = parseQualityHeight(quality);
   if (!target) return sorted[0];
 
-  const exact = sorted.find((s) => (s.height || 0) === target);
+  const exact = sorted.find((s) => getStreamRank(s) === target);
   if (exact) return exact;
-  const lowerOrEqual = sorted.find((s) => (s.height || 0) > 0 && s.height <= target);
+  const lowerOrEqual = sorted.find((s) => {
+    const r = getStreamRank(s);
+    return r > 0 && r <= target;
+  });
   if (lowerOrEqual) return lowerOrEqual;
   return sorted[0];
 }
@@ -936,12 +1194,19 @@ async function downloadVideoBuffer(
   }
 
   const dlHeaders = { ...DOWNLOAD_HEADERS, ...(video.downloadHeaders || {}) };
-  const chosenMp4 = selectStream(video.mp4, quality);
+  const mp4Pool = Array.isArray(video.streams)
+    ? video.streams
+    : Array.isArray(video.mp4)
+      ? video.mp4
+      : typeof video.mp4 === "string"
+        ? [{ format: "mp4", quality: "240", height: 240, url: video.mp4 }]
+        : [];
+  const chosenMp4 = selectStream(mp4Pool, quality);
   const chosenHls = chosenMp4 ? null : selectStream(video.hls, quality);
   const chosen = chosenMp4 || chosenHls;
 
   if (!chosen) {
-    throw new Error(`No downloadable stream found for ${video.viewkey || "video"}`);
+    throw new Error(`No downloadable stream found for ${video.viewkey || video.id || "video"}`);
   }
 
   if (chosen.format === "mp4" && chosen.url) {
@@ -953,7 +1218,7 @@ async function downloadVideoBuffer(
     if (!res.ok) throw new Error(`MP4 download responded HTTP ${res.status}`);
     const buffer = await readResponseBytesBounded(res, maxBytes, 0);
     return {
-      viewkey: video.viewkey || null,
+      viewkey: video.viewkey || video.id || null,
       title: video.title || null,
       quality: chosen.quality || null,
       height: chosen.height || 0,
@@ -985,7 +1250,7 @@ async function downloadVideoBuffer(
     throw new Error("HLS stream is encrypted and cannot be downloaded directly");
   }
   if (!Array.isArray(hlsInfo.segments) || hlsInfo.segments.length === 0) {
-    throw new Error(`No HLS segments found for ${video.viewkey || "video"}`);
+    throw new Error(`No HLS segments found for ${video.viewkey || video.id || "video"}`);
   }
 
   const urls = [...(hlsInfo.initUrl ? [hlsInfo.initUrl] : []), ...hlsInfo.segments];
@@ -1024,7 +1289,7 @@ async function downloadVideoBuffer(
   const mimeType = hlsInfo.mimeType || (container === "mp4" ? "video/mp4" : "video/mp2t");
 
   return {
-    viewkey: video.viewkey || null,
+    viewkey: video.viewkey || video.id || null,
     title: video.title || null,
     quality: hlsInfo.quality || null,
     height: hlsInfo.height || 0,
@@ -1059,6 +1324,7 @@ export {
   searchByTag,
   resolveHlsPlaylist,
   getVideo,
+  phdl,
   downloadVideoBuffer,
   scrapePornhub,
 };
@@ -1073,6 +1339,7 @@ export default {
   searchByTag,
   resolveHlsPlaylist,
   getVideo,
+  phdl,
   downloadVideoBuffer,
   scrapePornhub,
 };
@@ -1100,6 +1367,7 @@ if (isMain) {
         "  node scrape/pornhub.js --search <query> [page] [sort] [limit]",
         "  node scrape/pornhub.js --tag <tag> [page] [sort] [limit]",
         "  node scrape/pornhub.js --video <url|viewkey>",
+        "  node scrape/pornhub.js --phdl <url|viewkey>",
         "  node scrape/pornhub.js --hls <url|viewkey> [quality]",
       ].join("\n")
     );
@@ -1133,6 +1401,12 @@ if (isMain) {
       process.exit(1);
     }
     run = getVideo(args[1]);
+  } else if (first === "--phdl") {
+    if (!args[1]) {
+      console.error("Usage: node scrape/pornhub.js --phdl <url|viewkey>");
+      process.exit(1);
+    }
+    run = phdl(args[1]);
   } else if (first === "--hls") {
     if (!args[1]) {
       console.error("Usage: node scrape/pornhub.js --hls <url|viewkey> [quality]");

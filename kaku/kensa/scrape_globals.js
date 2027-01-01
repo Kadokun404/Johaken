@@ -15,6 +15,7 @@ const EXPECTED_CALLABLE_GLOBALS = [
   "xnxx",
   "ph",
   "pornhub",
+  "phdl",
   "sfile",
   "threads",
   "lens",
