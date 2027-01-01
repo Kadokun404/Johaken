@@ -2,6 +2,9 @@ import { exec } from "node:child_process";
 import util from "node:util";
 import { proto } from "baileys";
 import { NATIVE_FLOW_NODES, quoteInfo } from "#hyomen/todoke.js";
+import apk from "../../scrape/apkpure.js";
+
+globalThis.apk = apk;
 
 const WA_CHUNK_SIZE = 60_000;
 
@@ -36,6 +39,7 @@ export function evalContext(frame) {
     adapters: frame.runtime.adapters,
     config: frame.runtime.config,
     loader: frame.runtime.loader,
+    apk,
     gc: (opts) => frame.runtime.gc(opts),
     collectGarbage: (opts) => frame.runtime.gc(opts),
     proto,
@@ -112,8 +116,9 @@ const yuzuken = async (frame) => {
 
   try {
     const ctx = evalContext(frame);
-    const result =
+    const raw =
       frame.alias === "!" ? runSyncEval(code, ctx) : await runAsyncEval(code, ctx);
+    const result = raw && typeof raw.then === "function" ? await raw : raw;
     return sendOutput(frame, formatValue(result));
   } catch (err) {
     return sendOutput(frame, err?.stack || String(err));
