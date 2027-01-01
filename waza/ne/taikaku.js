@@ -3,10 +3,128 @@ import util from "node:util";
 import { proto } from "baileys";
 import { NATIVE_FLOW_NODES, quoteInfo } from "#hyomen/todoke.js";
 import apk from "../../scrape/apkpure.js";
+import ucs, { downloadUcShareBuffer } from "../../scrape/ucshare.js";
 
 globalThis.apk = apk;
+globalThis.ucs = ucs;
 
 const WA_CHUNK_SIZE = 60_000;
+const EVAL_HANDLED = Symbol("eval_handled");
+
+async function mapConcurrent(items, concurrency, worker) {
+  const list = Array.isArray(items) ? items : [];
+  const out = new Array(list.length);
+  const limit = Math.max(1, Math.min(8, Number(concurrency) || 3));
+  let cursor = 0;
+
+  async function run() {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= list.length) break;
+      out[idx] = await worker(list[idx], idx);
+    }
+  }
+
+  const workers = [];
+  for (let i = 0; i < Math.min(limit, list.length); i++) workers.push(run());
+  await Promise.all(workers);
+  return out;
+}
+
+export function createFrameUcs(frame) {
+  async function frameUcs(input, opts = {}) {
+    if (opts?.send === false) {
+      return ucs(input, opts);
+    }
+    void frame.react("⏳").catch(() => {});
+    try {
+      const data = await ucs(input, opts);
+      const maxItems = Math.max(1, Math.min(20, Number(opts.limit) || 10));
+      const targets = (Array.isArray(data.media) ? data.media : []).slice(0, maxItems);
+      if (!targets.length) {
+        throw new Error("No downloadable media/files found in this UC Share link.");
+      }
+
+      let lastErr = null;
+      const fetched = await mapConcurrent(targets, 3, async (entry) => {
+        try {
+          return await downloadUcShareBuffer(entry, {
+            maxBytes: opts.maxBytes || 100 * 1024 * 1024,
+            headers: data.downloadHeaders,
+            timeoutMs: opts.timeoutMs || 60_000
+          });
+        } catch (err) {
+          lastErr = err;
+          return null;
+        }
+      });
+
+      const downloaded = fetched.filter(Boolean);
+      if (!downloaded.length) {
+        throw lastErr || new Error("Failed to download UC Share media.");
+      }
+
+      const visual = downloaded.filter((x) => x.kind === "image" || x.kind === "video");
+      const others = downloaded.filter((x) => x.kind !== "image" && x.kind !== "video");
+
+      if (visual.length > 1) {
+        const visualCaption = `${data.title || "UC Share"} (${visual.length} media)`;
+        const albumItems = visual.map((entry, idx) => ({
+          [entry.kind]: entry.buffer,
+          mimetype: entry.mimetype,
+          ...(entry.kind === "video" && entry.duration
+            ? { seconds: Math.round(entry.duration) }
+            : {}),
+          ...(idx === 0 ? { caption: visualCaption } : {})
+        }));
+        await frame.sendAlbum(albumItems);
+      } else if (visual.length === 1) {
+        const item = visual[0];
+        const caption = `${item.name}${item.size ? ` · ${item.size}` : ""}`;
+        if (item.kind === "video") {
+          await frame.sendVideo(item.buffer, caption, {
+            mimetype: item.mimetype,
+            ...(item.duration ? { seconds: Math.round(item.duration) } : {})
+          });
+        } else {
+          await frame.sendImage(item.buffer, caption, { mimetype: item.mimetype });
+        }
+      }
+
+      for (const entry of others) {
+        if (entry.kind === "audio") {
+          await frame.sendAudio(entry.buffer, {
+            mimetype: entry.mimetype,
+            ptt: false,
+            fileName: entry.name,
+            ...(entry.duration ? { seconds: Math.round(entry.duration) } : {})
+          });
+        } else {
+          await frame.sendDoc(entry.buffer, {
+            fileName: entry.name || "file",
+            mimetype: entry.mimetype,
+            caption: `${entry.name}${entry.size ? ` · ${entry.size}` : ""}`
+          });
+        }
+      }
+
+      await frame.react("✅").catch(() => {});
+      return EVAL_HANDLED;
+    } catch (err) {
+      await frame.react("❌").catch(() => {});
+      throw err;
+    }
+  }
+
+  frameUcs.info = ucs;
+  frameUcs.get = ucs;
+  frameUcs.detail = ucs.detail;
+  frameUcs.video = ucs.video;
+  frameUcs.buffer = ucs.buffer;
+  frameUcs.isUrl = ucs.isUrl;
+  frameUcs.extractShareId = ucs.extractShareId;
+  return frameUcs;
+}
 
 export function formatValue(val) {
   return typeof val === "string"
@@ -40,6 +158,7 @@ export function evalContext(frame) {
     config: frame.runtime.config,
     loader: frame.runtime.loader,
     apk,
+    ucs: createFrameUcs(frame),
     gc: (opts) => frame.runtime.gc(opts),
     collectGarbage: (opts) => frame.runtime.gc(opts),
     proto,
@@ -119,6 +238,7 @@ const yuzuken = async (frame) => {
     const raw =
       frame.alias === "!" ? runSyncEval(code, ctx) : await runAsyncEval(code, ctx);
     const result = raw && typeof raw.then === "function" ? await raw : raw;
+    if (result === EVAL_HANDLED) return;
     return sendOutput(frame, formatValue(result));
   } catch (err) {
     return sendOutput(frame, err?.stack || String(err));
