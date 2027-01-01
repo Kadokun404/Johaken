@@ -220,7 +220,7 @@ export function buildRichAiPayload({ prompt, response, elapsedSec = 1, modelLabe
   };
 }
 
-export async function askGeminiWeb(prompt, prevSession = "") {
+export async function askGeminiWeb(prompt, prevSession = "", { timeoutMs = 25_000 } = {}) {
   let resumeArray = [];
   let cookie = "";
 
@@ -243,7 +243,8 @@ export async function askGeminiWeb(prompt, prevSession = "") {
       "content-length": Buffer.byteLength(body),
       cookie
     },
-    body
+    body,
+    timeoutMs
   });
 
   if (res.status !== 200) {
@@ -265,7 +266,7 @@ export async function askGeminiWeb(prompt, prevSession = "") {
     };
   } catch (err) {
     if (prevSession) {
-      return askGeminiWeb(prompt, "");
+      return askGeminiWeb(prompt, "", { timeoutMs });
     }
     throw err;
   }
@@ -307,7 +308,7 @@ export class LlmAdapter {
     return this.#memory.history(userId).length > 0;
   }
 
-  async #gemini(history, prompt, systemOverride = null) {
+  async #gemini(history, prompt, systemOverride = null, timeoutMs = 0) {
     const { geminiKey, geminiModel, systemPrompt } = this.#config.llm;
     const sys = systemOverride === null ? systemPrompt : systemOverride;
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(geminiKey)}`;
@@ -323,7 +324,8 @@ export class LlmAdapter {
     const res = await fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(body)
+      body: JSON.stringify(body),
+      ...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {})
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data?.error?.message || `gemini http ${res.status}`);
@@ -332,7 +334,7 @@ export class LlmAdapter {
     return text;
   }
 
-  async #openai(history, prompt, systemOverride = null) {
+  async #openai(history, prompt, systemOverride = null, timeoutMs = 0) {
     const { openAiUrl, openAiKey, openAiModel, systemPrompt } = this.#config.llm;
     const sys = systemOverride === null ? systemPrompt : systemOverride;
     const messages = [
@@ -349,7 +351,8 @@ export class LlmAdapter {
       body: JSON.stringify({
         model: openAiModel,
         messages
-      })
+      }),
+      ...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {})
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data?.error?.message || `llm http ${res.status}`);
@@ -358,7 +361,7 @@ export class LlmAdapter {
     return text;
   }
 
-  async complete(prompt, { systemPrompt = "" } = {}) {
+  async complete(prompt, { systemPrompt = "", timeoutMs = 25_000 } = {}) {
     const clean = String(prompt || "").trim();
     if (!clean) throw new Error("Prompt cannot be empty.");
 
@@ -366,10 +369,16 @@ export class LlmAdapter {
     const active = this.provider;
     if (active === "gemini-web") {
       const input = sys ? `${sys}\n\n${clean}` : clean;
-      let { response } = await this.#webAsk(input, "");
+      let { response } =
+        timeoutMs !== 25_000
+          ? await this.#webAsk(input, "", { timeoutMs })
+          : await this.#webAsk(input, "");
       if (sys && isGeminiWebRefusal(response)) {
         try {
-          const retried = await this.#webAsk(clean, "");
+          const retried =
+            timeoutMs !== 25_000
+              ? await this.#webAsk(clean, "", { timeoutMs })
+              : await this.#webAsk(clean, "");
           if (retried?.response && !isGeminiWebRefusal(retried.response)) {
             response = retried.response;
           }
@@ -382,8 +391,8 @@ export class LlmAdapter {
 
     const reply =
       active === "gemini"
-        ? await this.#gemini([], clean, sys)
-        : await this.#openai([], clean, sys);
+        ? await this.#gemini([], clean, sys, timeoutMs)
+        : await this.#openai([], clean, sys, timeoutMs);
     return { provider: active, reply };
   }
 
