@@ -65,7 +65,9 @@ export function readConfig(env = process.env) {
       maxVideoBytes: 64 * 1024 * 1024,
       cacheTtlMs: 7 * 24 * 60 * 60 * 1000,
       ytCookiesFile: env.YT_COOKIES_FILE?.trim() || "",
-      ytProxyUrl: env.YT_PROXY_URL?.trim() || ""
+      ytProxyUrl: env.YT_PROXY_URL?.trim() || "",
+      ytWarpProxy: env.YT_WARP_PROXY?.trim() || "",
+      ytWarpAuto: env.YT_WARP_AUTO !== "0"
     },
     qris: {
       apiBase: (env.QRIS_API_BASE || env.GOPAY_GATEWAY_URL || "").trim().replace(/\/+$/, ""),

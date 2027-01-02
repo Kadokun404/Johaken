@@ -3,10 +3,12 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
 import { promisify } from "node:util";
+import zlib from "node:zlib";
 import { tone } from "#hyomen/hibiki.js";
 
 const execFileAsync = promisify(execFile);
@@ -20,6 +22,9 @@ const VISITOR_URL = "https://youtubei.googleapis.com/youtubei/v1/visitor_id?pret
 const PLAYER_URL = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false";
 const WEB_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+export const DEFAULT_WARP_PROXY = "socks5h://127.0.0.1:40000";
+const WARP_DETECT_TTL_MS = 30_000;
 
 const PLAYER_CLIENTS = Object.freeze({
   VISIONOS: {
@@ -41,11 +46,11 @@ const PLAYER_CLIENTS = Object.freeze({
   ANDROID_VR: {
     id: "28",
     name: "ANDROID_VR",
-    ver: "1.65.10",
-    ua: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+    ver: "1.71.26",
+    ua: "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
     ctx: {
       clientName: "ANDROID_VR",
-      clientVersion: "1.65.10",
+      clientVersion: "1.71.26",
       androidSdkVersion: 32,
       osName: "Android",
       osVersion: "12L",
@@ -58,15 +63,15 @@ const PLAYER_CLIENTS = Object.freeze({
   IOS: {
     id: "5",
     name: "IOS",
-    ver: "20.11.6",
-    ua: "com.google.ios.youtube/20.11.6 (iPhone10,4; U; CPU iOS 16_7_7 like Mac OS X)",
+    ver: "21.02.3",
+    ua: "com.google.ios.youtube/21.02.3 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
     ctx: {
       clientName: "IOS",
-      clientVersion: "20.11.6",
+      clientVersion: "21.02.3",
       deviceMake: "Apple",
-      deviceModel: "iPhone10,4",
+      deviceModel: "iPhone16,2",
       osName: "iOS",
-      osVersion: "16.7.7.20H330",
+      osVersion: "18.3.2.22D82",
       hl: "en",
       gl: "US"
     }
@@ -76,10 +81,6 @@ const PLAYER_CLIENTS = Object.freeze({
 const AUDIO_CLIENT_ORDER = Object.freeze([PLAYER_CLIENTS.VISIONOS, PLAYER_CLIENTS.ANDROID_VR, PLAYER_CLIENTS.IOS]);
 const VIDEO_CLIENT_ORDER = Object.freeze([PLAYER_CLIENTS.VISIONOS, PLAYER_CLIENTS.ANDROID_VR, PLAYER_CLIENTS.IOS]);
 
-const FLVTO_URL = "https://ht.flvto.online/converter";
-const FLVTO_ORIGIN = "https://ht.flvto.online";
-const FLVTO_POLL_MS = 1200;
-const FLVTO_MAX_POLLS = 8;
 const VISITOR_TTL_MS = 6 * 60 * 60 * 1000;
 const CHUNK_BYTES = 512 * 1024;
 const CHUNK_CONCURRENCY = 4;
@@ -92,6 +93,7 @@ const AUDIO_EXTS = [
   ["webm", "audio/webm"]
 ];
 const visitorCache = new Map();
+const warpDetectCache = new Map();
 
 function normKey(q) {
   return String(q || "").trim().toLowerCase().replace(/\s+/g, " ");
@@ -140,6 +142,274 @@ export function parseYoutubeId(input) {
   return s.match(YT_FALLBACK_RE)?.[1] || null;
 }
 
+const SOCKS5_REPLY_ERRORS = Object.freeze({
+  1: "general SOCKS server failure",
+  2: "connection not allowed by ruleset",
+  3: "network unreachable",
+  4: "host unreachable",
+  5: "connection refused",
+  6: "TTL expired",
+  7: "command not supported",
+  8: "address type not supported"
+});
+
+export function normalizeProxyUrl(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return { url: "", disabled: false };
+  if (/^(?:off|none|direct|false|0)$/i.test(trimmed)) {
+    return { url: "", disabled: true };
+  }
+  if (/^(?:socks5h?|https?):\/\//i.test(trimmed) || trimmed.includes("{url}") || trimmed.endsWith("=")) {
+    return { url: trimmed, disabled: false };
+  }
+  if (/^(?:\[[0-9a-f:]+\]|[A-Za-z0-9.-]+):\d{1,5}$/i.test(trimmed)) {
+    return { url: `socks5h://${trimmed}`, disabled: false };
+  }
+  throw new Error(`Unsupported YouTube proxy URL: ${trimmed}`);
+}
+
+function createSocketReader(socket) {
+  let buf = Buffer.alloc(0);
+  let closed = false;
+  let closeErr = null;
+  let waiter = null;
+
+  const settle = () => {
+    if (!waiter) return;
+    if (buf.length >= waiter.n) {
+      const { n, resolve } = waiter;
+      waiter = null;
+      const out = buf.subarray(0, n);
+      buf = buf.subarray(n);
+      resolve(out);
+    } else if (closed) {
+      const { reject } = waiter;
+      waiter = null;
+      reject(closeErr || new Error("SOCKS5 proxy closed connection unexpectedly"));
+    }
+  };
+
+  const onData = (chunk) => {
+    buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
+    settle();
+  };
+  const onError = (err) => {
+    closeErr = err;
+    closed = true;
+    settle();
+  };
+  const onClose = () => {
+    closed = true;
+    settle();
+  };
+
+  socket.on("data", onData);
+  socket.once("error", onError);
+  socket.once("close", onClose);
+
+  return {
+    readExact(n) {
+      if (buf.length >= n) {
+        const out = buf.subarray(0, n);
+        buf = buf.subarray(n);
+        return Promise.resolve(out);
+      }
+      if (closed) {
+        return Promise.reject(closeErr || new Error("SOCKS5 proxy closed connection unexpectedly"));
+      }
+      return new Promise((resolve, reject) => {
+        waiter = { n, resolve, reject };
+      });
+    },
+    release() {
+      socket.removeListener("data", onData);
+      socket.removeListener("error", onError);
+      socket.removeListener("close", onClose);
+      if (buf.length > 0) {
+        const leftover = buf;
+        buf = Buffer.alloc(0);
+        socket.unshift(leftover);
+      }
+    }
+  };
+}
+
+function openSocks5Tunnel(proxyUrl, targetHost, targetPort, signal) {
+  return new Promise((resolve, reject) => {
+    const p = new URL(proxyUrl);
+    const proxyHost = p.hostname.replace(/^\[|\]$/g, "");
+    const proxyPort = Number(p.port) || 1080;
+    const username = p.username ? decodeURIComponent(p.username) : "";
+    const password = p.password ? decodeURIComponent(p.password) : "";
+    const hasAuth = Boolean(username || password);
+    const hostBuf = Buffer.from(targetHost, "utf8");
+    if (hostBuf.length > 255) {
+      return reject(new Error(`SOCKS5 target hostname too long: ${targetHost}`));
+    }
+
+    let settled = false;
+    const socket = net.connect({ host: proxyHost, port: proxyPort });
+    const reader = createSocketReader(socket);
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      if (signal) signal.removeEventListener("abort", onAbort);
+      reader.release();
+      socket.destroy();
+      const msg = err?.message || String(err);
+      reject(new Error(/^SOCKS5/i.test(msg) ? msg : `SOCKS5 proxy error: ${msg}`));
+    };
+
+    const onAbort = () => {
+      fail(signal?.reason || new Error("SOCKS5 proxy tunnel aborted"));
+    };
+
+    if (signal) {
+      if (signal.aborted) {
+        socket.destroy();
+        return reject(new Error("SOCKS5 proxy tunnel aborted"));
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    socket.once("error", fail);
+    socket.once("connect", async () => {
+      try {
+        // RFC 1928 greeting
+        socket.write(
+          hasAuth ? Buffer.from([0x05, 0x02, 0x00, 0x02]) : Buffer.from([0x05, 0x01, 0x00])
+        );
+        const methodReply = await reader.readExact(2);
+        if (methodReply[0] !== 0x05) {
+          throw new Error(`SOCKS5 invalid version reply: ${methodReply[0]}`);
+        }
+        const chosenMethod = methodReply[1];
+        if (chosenMethod === 0xff) {
+          throw new Error("SOCKS5 proxy rejected authentication methods");
+        }
+        if (chosenMethod === 0x02) {
+          // RFC 1929 username/password auth
+          const uBuf = Buffer.from(username, "utf8");
+          const pBuf = Buffer.from(password, "utf8");
+          if (uBuf.length > 255 || pBuf.length > 255) {
+            throw new Error("SOCKS5 credentials exceed 255 bytes");
+          }
+          socket.write(
+            Buffer.concat([
+              Buffer.from([0x01, uBuf.length]),
+              uBuf,
+              Buffer.from([pBuf.length]),
+              pBuf
+            ])
+          );
+          const authReply = await reader.readExact(2);
+          if (authReply[1] !== 0x00) {
+            throw new Error(`SOCKS5 authentication failed (code ${authReply[1]})`);
+          }
+        } else if (chosenMethod !== 0x00) {
+          throw new Error(`SOCKS5 unsupported auth method: ${chosenMethod}`);
+        }
+
+        // CONNECT with ATYP=0x03 (remote DNS resolution via WARP)
+        const portBuf = Buffer.alloc(2);
+        portBuf.writeUInt16BE(targetPort, 0);
+        socket.write(
+          Buffer.concat([
+            Buffer.from([0x05, 0x01, 0x00, 0x03, hostBuf.length]),
+            hostBuf,
+            portBuf
+          ])
+        );
+
+        const head = await reader.readExact(4);
+        if (head[0] !== 0x05) {
+          throw new Error(`SOCKS5 invalid CONNECT version: ${head[0]}`);
+        }
+        if (head[1] !== 0x00) {
+          const reason = SOCKS5_REPLY_ERRORS[head[1]] || `reply code ${head[1]}`;
+          throw new Error(`SOCKS5 CONNECT failed: ${reason}`);
+        }
+        const atyp = head[3];
+        if (atyp === 0x01) {
+          await reader.readExact(6);
+        } else if (atyp === 0x03) {
+          const lenBuf = await reader.readExact(1);
+          await reader.readExact(lenBuf[0] + 2);
+        } else if (atyp === 0x04) {
+          await reader.readExact(18);
+        } else {
+          throw new Error(`SOCKS5 unexpected ATYP in reply: ${atyp}`);
+        }
+
+        if (settled) return;
+        settled = true;
+        if (signal) signal.removeEventListener("abort", onAbort);
+        socket.removeListener("error", fail);
+        reader.release();
+        resolve(socket);
+      } catch (err) {
+        fail(err);
+      }
+    });
+  });
+}
+
+export async function detectLocalSocks5(
+  proxyUrl = DEFAULT_WARP_PROXY,
+  { timeoutMs = 150, force = false } = {}
+) {
+  let normalized;
+  try {
+    normalized = normalizeProxyUrl(proxyUrl);
+  } catch {
+    return false;
+  }
+  if (!normalized.url || !/^socks5h?:\/\//i.test(normalized.url)) return false;
+
+  const cacheKey = normalized.url;
+  if (!force) {
+    const cached = warpDetectCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < WARP_DETECT_TTL_MS) {
+      return cached.ok;
+    }
+  }
+
+  const p = new URL(normalized.url);
+  const host = p.hostname.replace(/^\[|\]$/g, "");
+  const port = Number(p.port) || 40000;
+
+  const ok = await new Promise((resolve) => {
+    let done = false;
+    const socket = net.connect({ host, port });
+    const reader = createSocketReader(socket);
+
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      reader.release();
+      socket.destroy();
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    socket.once("error", () => finish(false));
+    socket.once("connect", async () => {
+      try {
+        socket.write(Buffer.from([0x05, 0x01, 0x00]));
+        const reply = await reader.readExact(2);
+        finish(reply[0] === 0x05 && (reply[1] === 0x00 || reply[1] === 0x02));
+      } catch {
+        finish(false);
+      }
+    });
+  });
+
+  warpDetectCache.set(cacheKey, { ok, at: Date.now() });
+  return ok;
+}
+
 function openProxyTunnel(proxyUrl, targetHost, targetPort, signal) {
   return new Promise((resolve, reject) => {
     const p = new URL(proxyUrl);
@@ -183,16 +453,43 @@ function openProxyTunnel(proxyUrl, targetHost, targetPort, signal) {
   });
 }
 
+function decompressBody(buf, encoding) {
+  const enc = String(encoding || "").trim().toLowerCase();
+  if (!enc || enc === "identity" || !buf.length) return buf;
+  try {
+    if (enc === "gzip" || enc === "x-gzip") return zlib.gunzipSync(buf);
+    if (enc === "br") return zlib.brotliDecompressSync(buf);
+    if (enc === "deflate") {
+      try {
+        return zlib.inflateSync(buf);
+      } catch {
+        return zlib.inflateRawSync(buf);
+      }
+    }
+  } catch {
+    // Return raw buffer if server declared encoding incorrectly
+  }
+  return buf;
+}
+
 async function tunnelFetch(url, init = {}, proxyUrl, redirects = 0) {
   const target = new URL(url);
-  if (target.protocol !== "https:") {
-    return fetch(url, init);
+  if (target.protocol !== "https:" && target.protocol !== "http:") {
+    throw new Error(`Unsupported target protocol for YouTube proxy: ${target.protocol}`);
   }
-  const port = Number(target.port) || 443;
-  const rawSocket = await openProxyTunnel(proxyUrl, target.hostname, port, init.signal);
-  const tlsSocket = tls.connect({ socket: rawSocket, servername: target.hostname });
+  const isHttps = target.protocol === "https:";
+  const port = Number(target.port) || (isHttps ? 443 : 80);
+  const isSocks5 = /^socks5h?:\/\//i.test(proxyUrl);
+  const rawSocket = isSocks5
+    ? await openSocks5Tunnel(proxyUrl, target.hostname, port, init.signal)
+    : await openProxyTunnel(proxyUrl, target.hostname, port, init.signal);
+  const transportSocket = isHttps
+    ? tls.connect({ socket: rawSocket, servername: target.hostname })
+    : rawSocket;
+  const mod = isHttps ? https : http;
 
   return new Promise((resolve, reject) => {
+    let settled = false;
     const reqHeaders = {};
     if (init.headers) {
       for (const [k, v] of new Headers(init.headers).entries()) reqHeaders[k] = v;
@@ -203,20 +500,31 @@ async function tunnelFetch(url, init = {}, proxyUrl, redirects = 0) {
       reqHeaders["content-length"] = String(bodyBuf.length);
     }
 
-    const req = https.request(
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      transportSocket.destroy();
+      reject(err);
+    };
+
+    transportSocket.once("error", fail);
+
+    const req = mod.request(
       {
         hostname: target.hostname,
         port,
         path: `${target.pathname}${target.search}`,
         method: init.method || "GET",
         headers: reqHeaders,
-        createConnection: () => tlsSocket
+        createConnection: () => transportSocket
       },
       (res) => {
         const status = res.statusCode || 0;
         const location = res.headers.location;
         if (location && [301, 302, 303, 307, 308].includes(status) && redirects < 5) {
           res.resume();
+          transportSocket.removeListener("error", fail);
+          settled = true;
           const nextUrl = new URL(location, target).toString();
           const nextInit = status === 303 ? { ...init, method: "GET", body: undefined } : init;
           resolve(tunnelFetch(nextUrl, nextInit, proxyUrl, redirects + 1));
@@ -238,20 +546,30 @@ async function tunnelFetch(url, init = {}, proxyUrl, redirects = 0) {
             bufPromise = new Promise((resBuf, rejBuf) => {
               const chunks = [];
               res.on("data", (c) => chunks.push(c));
-              res.once("end", () => resBuf(Buffer.concat(chunks)));
+              res.once("end", () => {
+                const raw = Buffer.concat(chunks);
+                resBuf(decompressBody(raw, res.headers["content-encoding"]));
+              });
               res.once("error", rejBuf);
             });
           }
           return bufPromise;
         };
 
+        settled = true;
+        transportSocket.removeListener("error", fail);
         resolve({
           ok: status >= 200 && status < 300,
           status,
+          url: target.toString(),
           headers,
           async arrayBuffer() {
             const b = await readBuffer();
             return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+          },
+          async text() {
+            const b = await readBuffer();
+            return b.toString("utf8");
           },
           async json() {
             const b = await readBuffer();
@@ -266,24 +584,20 @@ async function tunnelFetch(url, init = {}, proxyUrl, redirects = 0) {
     };
     if (init.signal) {
       if (init.signal.aborted) {
-        tlsSocket.destroy();
-        return reject(init.signal.reason || new Error("proxy request aborted"));
+        return fail(init.signal.reason || new Error("proxy request aborted"));
       }
       init.signal.addEventListener("abort", onAbort, { once: true });
       req.once("close", () => init.signal.removeEventListener("abort", onAbort));
     }
 
-    req.once("error", (err) => {
-      tlsSocket.destroy();
-      reject(err);
-    });
+    req.once("error", fail);
     if (bodyBuf) req.write(bodyBuf);
     req.end();
   });
 }
 
-async function ytFetch(url, init = {}, proxyUrl = "") {
-  const proxy = String(proxyUrl || "").trim();
+export async function ytFetch(url, init = {}, proxyUrl = "") {
+  const { url: proxy } = normalizeProxyUrl(proxyUrl);
   if (!proxy) return fetch(url, init);
   if (proxy.includes("{url}") || proxy.endsWith("=")) {
     const rewritten = proxy.includes("{url}")
@@ -291,10 +605,7 @@ async function ytFetch(url, init = {}, proxyUrl = "") {
       : `${proxy}${encodeURIComponent(url)}`;
     return fetch(rewritten, init);
   }
-  if (/^https?:\/\//i.test(proxy)) {
-    return tunnelFetch(url, init, proxy);
-  }
-  return fetch(url, init);
+  return tunnelFetch(url, init, proxy);
 }
 
 export function parseYoutubeCookies(rawText) {
@@ -521,7 +832,8 @@ function makeCpn() {
 }
 
 async function getVisitorData(client, proxyUrl = "") {
-  const cached = visitorCache.get(client.name);
+  const cacheKey = `${client.name}|${proxyUrl}`;
+  const cached = visitorCache.get(cacheKey);
   if (cached && Date.now() - cached.at < VISITOR_TTL_MS) {
     return cached.value;
   }
@@ -544,7 +856,7 @@ async function getVisitorData(client, proxyUrl = "") {
     if (!res.ok) return "";
     const json = await res.json();
     const value = String(json?.responseContext?.visitorData || "").trim();
-    if (value) visitorCache.set(client.name, { value, at: Date.now() });
+    if (value) visitorCache.set(cacheKey, { value, at: Date.now() });
     return value;
   } catch {
     return "";
@@ -773,6 +1085,7 @@ async function fetchYoutubeStream(
   let lastReason = "no playable stream returned";
   let sawPlayerOk = false;
   let sawGvs403 = false;
+  let proxyErrorCount = 0;
 
   for (const client of clients) {
     const visitorData = await getVisitorData(client, proxyUrl);
@@ -809,6 +1122,9 @@ async function fetchYoutubeStream(
       json = await res.json();
     } catch (err) {
       lastReason = err?.message || String(err);
+      if (/SOCKS5|proxy CONNECT|proxy tunnel|ECONNREFUSED|WARP/i.test(lastReason)) {
+        proxyErrorCount++;
+      }
       continue;
     }
 
@@ -927,124 +1243,47 @@ async function fetchYoutubeStream(
     };
   }
 
+  if (proxyUrl && proxyErrorCount === clients.length) {
+    throw new Error(`YouTube proxy error (${proxyUrl}): ${lastReason}`);
+  }
   if (sawPlayerOk && sawGvs403) {
     throw new Error(
-      "youtube.com player OK, but googlevideo.com returned HTTP 403 (datacenter IP blocked for this video)."
+      proxyUrl
+        ? "youtube.com player OK, but googlevideo.com returned HTTP 403 via WARP/proxy (IP blocked for this video)."
+        : "youtube.com player OK, but googlevideo.com returned HTTP 403 (datacenter IP blocked for this video — enable Cloudflare WARP proxy on 127.0.0.1:40000 or set YT_WARP_PROXY)."
     );
   }
-  throw new Error(`youtube.com blocked stream (${lastReason}).`);
-}
-
-async function fetchFlvtoAudio(
-  videoId,
-  title = "audio",
-  { maxBytes = 64 * 1024 * 1024, pollDelayMs = FLVTO_POLL_MS, maxPolls = FLVTO_MAX_POLLS } = {}
-) {
-  const targetUrl = `https://www.youtube.com/watch?v=${videoId}`;
-  const referer = `${FLVTO_ORIGIN}/button?url=${encodeURIComponent(targetUrl)}&fileType=mp3`;
-
-  for (let attempt = 0; attempt < maxPolls; attempt++) {
-    const conv = await fetch(FLVTO_URL, {
-      method: "POST",
-      headers: {
-        "user-agent": WEB_UA,
-        "content-type": "application/json",
-        origin: FLVTO_ORIGIN,
-        referer
-      },
-      body: JSON.stringify({ id: videoId, fileType: "mp3" }),
-      signal: AbortSignal.timeout(12_000)
-    });
-    if (!conv.ok) throw new Error(`flvto HTTP ${conv.status}`);
-    const data = await conv.json();
-    const link = String(data?.link || data?.downloadUrl || "").trim();
-
-    if (link) {
-      const declaredSize = Number(data?.filesize) || 0;
-      if (declaredSize > 0 && declaredSize > maxBytes) {
-        throw new Error(`stream too large (${tone.bytes(declaredSize)} > ${tone.bytes(maxBytes)}).`);
-      }
-      const dl = await fetch(link, {
-        headers: { "user-agent": WEB_UA },
-        signal: AbortSignal.timeout(25_000)
-      });
-      if (!dl.ok) throw new Error(`flvto dl HTTP ${dl.status}`);
-      const ct = String(dl.headers?.get?.("content-type") || "").toLowerCase();
-      if (ct.includes("text/html") || ct.includes("application/json")) {
-        throw new Error("flvto returned non-audio payload");
-      }
-      const buf = Buffer.from(await dl.arrayBuffer());
-      if (!buf.length) throw new Error("flvto returned empty audio");
-      if (buf.subarray(0, 16).toString("utf8").trimStart().startsWith("<")) {
-        throw new Error("flvto returned HTML instead of audio");
-      }
-      if (buf.length > maxBytes) {
-        throw new Error(`stream too large (${tone.bytes(buf.length)} > ${tone.bytes(maxBytes)}).`);
-      }
-      return {
-        buf,
-        download_url: link,
-        title: String(data?.title || title),
-        mimetype: "audio/mpeg",
-        ext: "mp3",
-        seconds: Math.round(Number(data?.duration) || 0),
-        source: "flvto"
-      };
-    }
-
-    const status = String(data?.status || "").toLowerCase();
-    if (["processing", "queued", "pending"].includes(status) && attempt + 1 < maxPolls) {
-      if (pollDelayMs > 0) await new Promise((r) => setTimeout(r, pollDelayMs));
-      continue;
-    }
-    throw new Error(`flvto no link (${data?.msg || data?.status || "unknown"})`);
-  }
-
-  throw new Error("flvto conversion timed out");
+  throw new Error(
+    `youtube.com blocked stream${proxyUrl ? " via WARP/proxy" : ""} (${lastReason})${
+      proxyUrl ? "" : " — enable Cloudflare WARP proxy (127.0.0.1:40000) or set YT_WARP_PROXY"
+    }.`
+  );
 }
 
 export async function scrapeYtAudio(videoId, title = "audio", opts = {}) {
   const authHeaders = await readYoutubeAuth(opts.cookiesFile || "");
-  const proxyUrl = opts.proxyUrl || "";
-  const maxBytes = opts.maxBytes || 64 * 1024 * 1024;
-  const preferDirect = Boolean(proxyUrl) || Object.keys(authHeaders).length > 0;
-
-  const tryFlvto = () =>
-    fetchFlvtoAudio(videoId, title, {
-      maxBytes,
-      pollDelayMs: opts.pollDelayMs,
-      maxPolls: opts.maxPolls
-    });
-  const tryDirect = async () => {
-    const res = await fetchYoutubeStream(videoId, {
-      wantVideo: false,
-      maxBytes,
-      authHeaders,
-      proxyUrl
-    });
-    return {
-      buf: res.buf,
-      download_url: res.download_url,
-      title: res.title || title,
-      mimetype: res.mimetype,
-      ext: res.ext,
-      seconds: res.seconds,
-      source: "youtube.com"
-    };
-  };
-
-  const [primary, fallback] = preferDirect ? [tryDirect, tryFlvto] : [tryFlvto, tryDirect];
-  try {
-    return await primary();
-  } catch (err1) {
-    if (/too large/i.test(err1?.message || "")) throw err1;
-    try {
-      return await fallback();
-    } catch (err2) {
-      if (/too large/i.test(err2?.message || "")) throw err2;
-      throw new Error(`${err1.message} | ${err2.message}`);
-    }
+  const normalized = normalizeProxyUrl(opts.proxyUrl || opts.warpProxy || "");
+  let proxyUrl = normalized.url;
+  if (!proxyUrl && !normalized.disabled && opts.warpAuto === true) {
+    const probeUrl = opts.warpProbeUrl || DEFAULT_WARP_PROXY;
+    if (await detectLocalSocks5(probeUrl)) proxyUrl = probeUrl;
   }
+  const maxBytes = opts.maxBytes || 64 * 1024 * 1024;
+  const res = await fetchYoutubeStream(videoId, {
+    wantVideo: false,
+    maxBytes,
+    authHeaders,
+    proxyUrl
+  });
+  return {
+    buf: res.buf,
+    download_url: res.download_url,
+    title: res.title || title,
+    mimetype: res.mimetype,
+    ext: res.ext,
+    seconds: res.seconds,
+    source: "youtube.com"
+  };
 }
 
 export class YoutubeAdapter {
@@ -1053,17 +1292,47 @@ export class YoutubeAdapter {
   #maxVideoBytes;
   #cookiesFile;
   #proxyUrl;
-  #pollDelayMs;
+  #warpAuto;
+  #warpProbeUrl;
   #searchCache = new Map();
   #inflight = new Map();
 
-  constructor({ cacheDir, config, cookiesFile = "", proxyUrl = "", pollDelayMs = FLVTO_POLL_MS }) {
+  constructor({
+    cacheDir,
+    config,
+    cookiesFile = "",
+    proxyUrl = "",
+    warpProxy = "",
+    warpAuto,
+    warpProbeUrl = DEFAULT_WARP_PROXY
+  }) {
     this.#dir = path.join(cacheDir, "eizo");
     this.#ttlMs = config.media.cacheTtlMs;
     this.#maxVideoBytes = config.media.maxVideoBytes;
     this.#cookiesFile = cookiesFile || config?.media?.ytCookiesFile || "";
-    this.#proxyUrl = proxyUrl || config?.media?.ytProxyUrl || "";
-    this.#pollDelayMs = pollDelayMs;
+    const rawProxy =
+      proxyUrl || warpProxy || config?.media?.ytWarpProxy || config?.media?.ytProxyUrl || "";
+    const normalized = normalizeProxyUrl(rawProxy);
+    if (normalized.disabled) {
+      this.#proxyUrl = "";
+      this.#warpAuto = false;
+    } else if (normalized.url) {
+      this.#proxyUrl = normalized.url;
+      this.#warpAuto = false;
+    } else {
+      this.#proxyUrl = "";
+      this.#warpAuto =
+        warpAuto !== undefined ? Boolean(warpAuto) : (config?.media?.ytWarpAuto ?? true);
+    }
+    this.#warpProbeUrl = warpProbeUrl || DEFAULT_WARP_PROXY;
+  }
+
+  async #resolveProxy() {
+    if (this.#proxyUrl) return this.#proxyUrl;
+    if (this.#warpAuto && (await detectLocalSocks5(this.#warpProbeUrl))) {
+      return this.#warpProbeUrl;
+    }
+    return "";
   }
 
   #cacheKey(query, shortsOnly = false) {
@@ -1107,16 +1376,17 @@ export class YoutubeAdapter {
     const cached = this.peekSearch(query, { shortsOnly });
     if (cached) return cached.slice(0, limit);
 
+    const activeProxy = await this.#resolveProxy();
     const key = this.#cacheKey(query, shortsOnly);
     const id = parseYoutubeId(query);
     if (id) {
       const isShort = isYoutubeShortUrl(query);
       let item;
       try {
-        item = await fetchOembed(id, { isShort, proxyUrl: this.#proxyUrl });
+        item = await fetchOembed(id, { isShort, proxyUrl: activeProxy });
       } catch {
         const auth = await readYoutubeAuth(this.#cookiesFile);
-        item = (await searchYoutubeDirect(id, 1, auth, { proxyUrl: this.#proxyUrl }))[0];
+        item = (await searchYoutubeDirect(id, 1, auth, { proxyUrl: activeProxy }))[0];
         if (item && isShort) {
           item = { ...item, isShort: true, url: `https://www.youtube.com/shorts/${id}` };
         }
@@ -1131,7 +1401,7 @@ export class YoutubeAdapter {
     const auth = await readYoutubeAuth(this.#cookiesFile);
     const items = await searchYoutubeDirect(query, Math.max(limit, 5), auth, {
       shortsOnly,
-      proxyUrl: this.#proxyUrl
+      proxyUrl: activeProxy
     });
     this.#putSearchCache(key, items);
     return items.slice(0, limit);
@@ -1187,12 +1457,14 @@ export class YoutubeAdapter {
     const jobKey = `audio:${videoId}`;
     let pending = this.#inflight.get(jobKey);
     if (!pending) {
-      pending = scrapeYtAudio(videoId, title, {
-        cookiesFile: this.#cookiesFile,
-        proxyUrl: this.#proxyUrl,
-        maxBytes: this.#maxVideoBytes,
-        pollDelayMs: this.#pollDelayMs
-      })
+      pending = this.#resolveProxy()
+        .then((activeProxy) =>
+          scrapeYtAudio(videoId, title, {
+            cookiesFile: this.#cookiesFile,
+            proxyUrl: activeProxy,
+            maxBytes: this.#maxVideoBytes
+          })
+        )
         .then((res) => {
           void this.#saveDisk(path.join(this.#dir, `${stem}.${res.ext}`), res.buf);
           return {
@@ -1225,14 +1497,14 @@ export class YoutubeAdapter {
     const jobKey = `video:${videoId}`;
     let pending = this.#inflight.get(jobKey);
     if (!pending) {
-      pending = readYoutubeAuth(this.#cookiesFile)
-        .then((authHeaders) =>
+      pending = Promise.all([readYoutubeAuth(this.#cookiesFile), this.#resolveProxy()])
+        .then(([authHeaders, activeProxy]) =>
           fetchYoutubeStream(videoId, {
             wantVideo: true,
             isShort: shortMode,
             maxBytes: this.#maxVideoBytes,
             authHeaders,
-            proxyUrl: this.#proxyUrl
+            proxyUrl: activeProxy
           })
         )
         .then((res) => {

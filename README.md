@@ -117,4 +117,4 @@ npm run smoke
 npm test
 ```
 
-> note: `g vn` voice notes require `ffmpeg`. `.play`/`.yt` fetch MP3 via `ht.flvto.online` with direct `youtube.com` fallback + 3-layer cache, while `.ytv`/`.shorts` fetch directly from `youtube.com` (using `YT_PROXY_URL` or `YT_COOKIES_FILE` in `.env` if datacenter IPs are blocked). ai works out of the box via keyless gemini web sessions; `GEMINI_API_KEY` or `AI_API_KEY` in `.env` are optional overrides.
+> note: `g vn` voice notes require `ffmpeg`. `.play`/`.yt`/`.ytv`/`.shorts` fetch directly from `youtube.com` only (no third-party fallback) with 3-layer cache and native Cloudflare WARP SOCKS5 proxy support (`YT_WARP_PROXY=socks5://127.0.0.1:40000` or auto-detected `127.0.0.1:40000`; set `YT_WARP_AUTO=0` to disable auto-detect, optional `YT_PROXY_URL` or `YT_COOKIES_FILE` in `.env`). ai works out of the box via keyless gemini web sessions; `GEMINI_API_KEY` or `AI_API_KEY` in `.env` are optional overrides.

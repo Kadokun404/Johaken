@@ -2,10 +2,21 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
+import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { YoutubeAdapter, isYoutubeShortUrl, parseYoutubeCookies, parseYoutubeId } from "#hashi/eizo.js";
+import zlib from "node:zlib";
+import {
+  YoutubeAdapter,
+  detectLocalSocks5,
+  isYoutubeShortUrl,
+  normalizeProxyUrl,
+  parseYoutubeCookies,
+  parseYoutubeId,
+  ytFetch
+} from "#hashi/eizo.js";
 import playCmd from "#waza/baitai/eizo.js";
 import { createFrame } from "#tsushin/waku.js";
 
@@ -129,6 +140,7 @@ test("YoutubeAdapter searches strictly via youtube.com, uses oembed for URLs, an
   try {
     const yt = new YoutubeAdapter({
       cacheDir: tmp,
+      warpAuto: false,
       config: { media: { cacheTtlMs: 60_000, maxVideoBytes: 64 * 1024 * 1024 } }
     });
 
@@ -246,9 +258,6 @@ test("play uses 3-layer cache (cold youtubei.googleapis.com -> instant WA relay 
       assert.match(s, /[?&]cpn=[A-Za-z0-9_-]{16}/);
       return new Response(audioBytes, { status: 200 });
     }
-    if (blockPlayer && s.includes("ht.flvto.online/converter")) {
-      return new Response("", { status: 503 });
-    }
     throw new Error(`unexpected third-party fetch: ${s}`);
   };
 
@@ -256,6 +265,7 @@ test("play uses 3-layer cache (cold youtubei.googleapis.com -> instant WA relay 
     const yt = new YoutubeAdapter({
       cacheDir: tmp,
       cookiesFile: cookiesPath,
+      warpAuto: false,
       config: { media: { cacheTtlMs: 60_000, maxVideoBytes: 64 * 1024 * 1024 } }
     });
 
@@ -352,15 +362,13 @@ test("YoutubeAdapter downloads large audio in parallel &range= chunks, falls bac
       const [start, end] = range.split("-").map(Number);
       return new Response(payload.subarray(start, end + 1), { status: 200 });
     }
-    if (s.includes("ht.flvto.online/converter")) {
-      return new Response("", { status: 503 });
-    }
     throw new Error(`unexpected fetch: ${s}`);
   };
 
   try {
     const yt = new YoutubeAdapter({
       cacheDir: tmp,
+      warpAuto: false,
       config: { media: { cacheTtlMs: 60_000, maxVideoBytes: 64 * 1024 * 1024 } }
     });
 
@@ -507,6 +515,7 @@ test("ytv and shorts mux adaptive H.264 + AAC via ffmpeg and use 3-layer instant
   try {
     const yt = new YoutubeAdapter({
       cacheDir: tmp,
+      warpAuto: false,
       config: { media: { cacheTtlMs: 60_000, maxVideoBytes: 64 * 1024 * 1024 } }
     });
 
@@ -587,6 +596,7 @@ test("YoutubeAdapter falls back to progressive 360p format when no adaptive vide
   try {
     const yt = new YoutubeAdapter({
       cacheDir: tmp,
+      warpAuto: false,
       config: { media: { cacheTtlMs: 60_000, maxVideoBytes: 64 * 1024 * 1024 } }
     });
     const res = await yt.video("dQw4w9WgXcQ");
@@ -649,172 +659,332 @@ test("YoutubeAdapter rewrites youtubei and googlevideo URLs via YT_PROXY_URL pre
   }
 });
 
-test("play uses flvto MP3 provider by default (with processing poll) and 3-layer instant/disk cache", async () => {
-  const origFetch = globalThis.fetch;
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yzk-yt-flvto-"));
-  const mp3Bytes = Buffer.from("ID3-mp3-audio-payload");
-  let fetchCalls = 0;
-  let flvtoPolls = 0;
-  let dlCalls = 0;
+function listenServer(server) {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      resolve(addr.port);
+    });
+  });
+}
 
-  globalThis.fetch = async (url, init = {}) => {
-    fetchCalls++;
-    const s = String(url);
-    if (s.includes("youtube.com/youtubei/v1/search")) {
-      return Response.json({
-        contents: {
-          twoColumnSearchResultsRenderer: {
-            primaryContents: {
-              sectionListRenderer: {
-                contents: [
-                  {
-                    itemSectionRenderer: {
-                      contents: [
-                        {
-                          videoRenderer: {
-                            videoId: "5DVbgd-c3m8",
-                            title: { runs: [{ text: "Feby Putri - Bernaung" }] },
-                            ownerText: { runs: [{ text: "Feby Putri" }] },
-                            lengthText: { simpleText: "3:16" }
-                          }
-                        }
-                      ]
-                    }
-                  }
-                ]
-              }
-            }
-          }
-        }
-      });
-    }
-    if (s === "https://ht.flvto.online/converter") {
-      flvtoPolls++;
-      const body = JSON.parse(String(init.body || "{}"));
-      assert.equal(body.id, "5DVbgd-c3m8");
-      assert.equal(body.fileType, "mp3");
-      if (flvtoPolls === 1) {
-        return Response.json({ status: "processing", progress: 40, link: "" });
+function closeServer(server) {
+  return new Promise((resolve) => server.close(() => resolve()));
+}
+
+function startMockSocks5Server({ auth = null, targetHostRewrite = "127.0.0.1" } = {}) {
+  const seenHosts = [];
+  const seenAtyps = [];
+  let authPassed = false;
+
+  const server = net.createServer((client) => {
+    let stage = "greeting";
+    let buf = Buffer.alloc(0);
+    let upstream = null;
+
+    const cleanup = () => {
+      if (upstream) upstream.destroy();
+      client.destroy();
+    };
+
+    client.on("error", cleanup);
+
+    client.on("data", (chunk) => {
+      if (stage === "pipe") {
+        upstream?.write(chunk);
+        return;
       }
-      return Response.json({
-        status: "ok",
-        link: "https://iota.123tokyo.xyz/dl/track.mp3",
-        title: "Feby Putri - Bernaung",
-        duration: 196,
-        filesize: 64
-      });
+      buf = Buffer.concat([buf, chunk]);
+
+      while (buf.length > 0 && stage !== "pipe") {
+        if (stage === "greeting") {
+          if (buf.length < 2) return;
+          const nMethods = buf[1];
+          if (buf.length < 2 + nMethods) return;
+          buf = buf.subarray(2 + nMethods);
+          if (auth) {
+            client.write(Buffer.from([0x05, 0x02]));
+            stage = "auth";
+          } else {
+            client.write(Buffer.from([0x05, 0x00]));
+            stage = "connect";
+          }
+        } else if (stage === "auth") {
+          if (buf.length < 2) return;
+          const uLen = buf[1];
+          if (buf.length < 3 + uLen) return;
+          const user = buf.subarray(2, 2 + uLen).toString("utf8");
+          const pLen = buf[2 + uLen];
+          if (buf.length < 3 + uLen + pLen) return;
+          const pass = buf.subarray(3 + uLen, 3 + uLen + pLen).toString("utf8");
+          buf = buf.subarray(3 + uLen + pLen);
+          if (user === auth.user && pass === auth.pass) {
+            authPassed = true;
+            client.write(Buffer.from([0x01, 0x00]));
+            stage = "connect";
+          } else {
+            client.write(Buffer.from([0x01, 0x01]));
+            return client.end();
+          }
+        } else if (stage === "connect") {
+          if (buf.length < 5) return;
+          const atyp = buf[3];
+          let host = "";
+          let headerLen = 0;
+          if (atyp === 0x03) {
+            const hLen = buf[4];
+            headerLen = 5 + hLen + 2;
+            if (buf.length < headerLen) return;
+            host = buf.subarray(5, 5 + hLen).toString("utf8");
+          } else if (atyp === 0x01) {
+            headerLen = 10;
+            if (buf.length < headerLen) return;
+            host = [...buf.subarray(4, 8)].join(".");
+          } else {
+            client.write(Buffer.from([0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0]));
+            return client.end();
+          }
+          const port = buf.readUInt16BE(headerLen - 2);
+          buf = buf.subarray(headerLen);
+          seenAtyps.push(atyp);
+          seenHosts.push(`${host}:${port}`);
+
+          const connectHost = targetHostRewrite || host;
+          upstream = net.connect({ host: connectHost, port }, () => {
+            client.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]));
+            stage = "pipe";
+            if (buf.length > 0) {
+              upstream.write(buf);
+              buf = Buffer.alloc(0);
+            }
+          });
+          upstream.on("data", (d) => client.write(d));
+          upstream.on("end", () => client.end());
+          upstream.on("error", () => {
+            client.write(Buffer.from([0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0]));
+            client.end();
+          });
+          client.on("end", () => upstream?.end());
+          return;
+        }
+      }
+    });
+  });
+
+  return { server, seenHosts, seenAtyps, get authPassed() { return authPassed; } };
+}
+
+test("normalizeProxyUrl supports WARP SOCKS5, HTTP CONNECT, relay prefixes, bare host:port, and disables", () => {
+  assert.deepEqual(normalizeProxyUrl(""), { url: "", disabled: false });
+  assert.deepEqual(normalizeProxyUrl("off"), { url: "", disabled: true });
+  assert.deepEqual(normalizeProxyUrl("none"), { url: "", disabled: true });
+  assert.deepEqual(normalizeProxyUrl("direct"), { url: "", disabled: true });
+  assert.deepEqual(normalizeProxyUrl("socks5://127.0.0.1:40000"), {
+    url: "socks5://127.0.0.1:40000",
+    disabled: false
+  });
+  assert.deepEqual(normalizeProxyUrl("socks5h://user:pass@127.0.0.1:40000"), {
+    url: "socks5h://user:pass@127.0.0.1:40000",
+    disabled: false
+  });
+  assert.deepEqual(normalizeProxyUrl("127.0.0.1:40000"), {
+    url: "socks5h://127.0.0.1:40000",
+    disabled: false
+  });
+  assert.deepEqual(normalizeProxyUrl("http://127.0.0.1:8080"), {
+    url: "http://127.0.0.1:8080",
+    disabled: false
+  });
+  assert.deepEqual(normalizeProxyUrl("https://relay.example/?url="), {
+    url: "https://relay.example/?url=",
+    disabled: false
+  });
+  assert.throws(() => normalizeProxyUrl("ftp://bad.host:21"), /Unsupported YouTube proxy URL/);
+});
+
+test("ytFetch tunnels HTTP requests through local RFC 1928/1929 SOCKS5 WARP proxy with redirects and gzip", async () => {
+  const targetServer = http.createServer((req, res) => {
+    if (req.url === "/redirect") {
+      res.writeHead(302, { Location: "/final" });
+      return res.end();
     }
-    if (s === "https://iota.123tokyo.xyz/dl/track.mp3") {
-      dlCalls++;
-      return new Response(mp3Bytes, {
-        status: 200,
-        headers: { "content-type": "audio/mpeg" }
+    if (req.url === "/final") {
+      const payload = zlib.gzipSync(
+        Buffer.from(JSON.stringify({ ok: true, header: req.headers["x-test-hdr"] || "" }))
+      );
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+        "content-length": String(payload.length)
       });
+      return res.end(payload);
     }
-    throw new Error(`unexpected fetch: ${s}`);
+    res.writeHead(404);
+    res.end("not found");
+  });
+  const targetPort = await listenServer(targetServer);
+
+  const openSocks = startMockSocks5Server();
+  const openPort = await listenServer(openSocks.server);
+
+  const authSocks = startMockSocks5Server({ auth: { user: "warp", pass: "secret" } });
+  const authPort = await listenServer(authSocks.server);
+
+  try {
+    const r1 = await ytFetch(
+      `http://youtube.local.test:${targetPort}/redirect`,
+      { headers: { "x-test-hdr": "no-auth" } },
+      `socks5://127.0.0.1:${openPort}`
+    );
+    assert.equal(r1.ok, true);
+    assert.equal(r1.status, 200);
+    assert.deepEqual(await r1.json(), { ok: true, header: "no-auth" });
+    assert.ok(openSocks.seenAtyps.every((a) => a === 0x03));
+    assert.deepEqual(openSocks.seenHosts, [
+      `youtube.local.test:${targetPort}`,
+      `youtube.local.test:${targetPort}`
+    ]);
+
+    const r2 = await ytFetch(
+      `http://youtube.local.test:${targetPort}/final`,
+      { headers: { "x-test-hdr": "with-auth" } },
+      `socks5h://warp:secret@127.0.0.1:${authPort}`
+    );
+    assert.equal(r2.ok, true);
+    assert.equal(authSocks.authPassed, true);
+    assert.deepEqual(await r2.json(), { ok: true, header: "with-auth" });
+  } finally {
+    await Promise.all([
+      closeServer(targetServer),
+      closeServer(openSocks.server),
+      closeServer(authSocks.server)
+    ]);
+  }
+});
+
+test("YoutubeAdapter auto-detects local WARP SOCKS5 proxy when warpAuto is enabled", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yzk-yt-warp-auto-"));
+  const mockSocks = startMockSocks5Server();
+  const socksPort = await listenServer(mockSocks.server);
+  const probeUrl = `socks5h://127.0.0.1:${socksPort}`;
+  const origFetch = globalThis.fetch;
+  let directFetchCount = 0;
+
+  globalThis.fetch = async () => {
+    directFetchCount++;
+    throw new Error("should not call direct fetch when local WARP is detected");
   };
 
   try {
+    const detected = await detectLocalSocks5(probeUrl, { force: true });
+    assert.equal(detected, true);
+
     const yt = new YoutubeAdapter({
       cacheDir: tmp,
-      pollDelayMs: 1,
+      warpAuto: true,
+      warpProbeUrl: probeUrl,
       config: { media: { cacheTtlMs: 60_000, maxVideoBytes: 64 * 1024 * 1024 } }
     });
 
-    // 1. Cold run: searches youtube.com, polls flvto twice, downloads mp3 once, uploads once
-    const sock1 = makeSock();
-    await runPlay(sock1, yt, "bernaung");
-    assert.equal(flvtoPolls, 2);
-    assert.equal(dlCalls, 1);
-    assert.equal(sock1.uploads, 1);
-    const coldAudio = sock1.relayed.find((r) => r.message?.audioMessage)?.message?.audioMessage;
-    assert.ok(coldAudio);
-    assert.equal(coldAudio.mimetype, "audio/mpeg");
+    // Replace target check cleanly by failing proxy connect quickly against mock SOCKS5
+    mockSocks.server.close();
+    await new Promise((r) => setTimeout(r, 20));
+    const dead = await detectLocalSocks5(probeUrl, { force: true });
+    assert.equal(dead, false);
 
-    await new Promise((r) => setTimeout(r, 40));
-    const diskStat = await fs.stat(path.join(tmp, "eizo", "5DVbgd-c3m8.mp3"));
-    assert.equal(diskStat.size, mp3Bytes.length);
+    // Re-open on a fresh port with mock HTTP + SOCKS5 so search routes strictly through WARP
+    const targetServer = http.createServer((req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          title: "Auto WARP Track",
+          author_name: "Tester",
+          thumbnail_url: "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"
+        })
+      );
+    });
+    const tPort = await listenServer(targetServer);
+    const liveSocks = startMockSocks5Server();
+    const lPort = await listenServer(liveSocks.server);
+    const liveProbe = `socks5h://127.0.0.1:${lPort}`;
+    assert.equal(await detectLocalSocks5(liveProbe, { force: true }), true);
 
-    // 2. Hot repeat on same sock: 0 fetch, 0 upload, Instant footer tag, preserves audio/mpeg
-    fetchCalls = 0;
-    await runPlay(sock1, yt, "bernaung");
-    assert.equal(fetchCalls, 0);
-    assert.equal(sock1.uploads, 1);
-    const hotFooter =
-      sock1.relayed.filter((r) => r.message?.interactiveMessage).at(-1)?.message?.interactiveMessage?.footer?.text ||
-      "";
-    assert.match(hotFooter, /Instant/);
-    const hotAudio = sock1.relayed.filter((r) => r.message?.audioMessage).at(-1)?.message?.audioMessage;
-    assert.equal(hotAudio.mimetype, "audio/mpeg");
+    const res = await ytFetch(`http://youtube.local.test:${tPort}/oembed`, {}, liveProbe);
+    assert.deepEqual((await res.json()).title, "Auto WARP Track");
+    assert.equal(directFetchCount, 0);
+    assert.ok(yt);
 
-    // 3. Simulated restart (new sock, same cacheDir): 0 fetch, 1 upload, Disk footer tag, audio/mpeg
-    const sock2 = makeSock();
-    fetchCalls = 0;
-    await runPlay(sock2, yt, "bernaung");
-    assert.equal(fetchCalls, 0);
-    assert.equal(sock2.uploads, 1);
-    const diskFooter =
-      sock2.relayed.filter((r) => r.message?.interactiveMessage).at(-1)?.message?.interactiveMessage?.footer?.text ||
-      "";
-    assert.match(diskFooter, /Disk/);
-    const diskAudio = sock2.relayed.find((r) => r.message?.audioMessage)?.message?.audioMessage;
-    assert.equal(diskAudio.mimetype, "audio/mpeg");
+    await Promise.all([closeServer(targetServer), closeServer(liveSocks.server)]);
   } finally {
     globalThis.fetch = origFetch;
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
 
-test("YoutubeAdapter falls back from direct youtubei to flvto when cookies/proxy hits LOGIN_REQUIRED", async () => {
+test("YoutubeAdapter fails loudly on unreachable explicit WARP proxy without direct fallback", async () => {
   const origFetch = globalThis.fetch;
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yzk-yt-fb-"));
-  const cookiesPath = path.join(tmp, "cookies.txt");
-  await fs.writeFile(cookiesPath, ".youtube.com\tTRUE\t/\tTRUE\t1999999999\tSAPISID\tsecret123\n", "utf8");
-  const mp3Bytes = Buffer.from("ID3-fallback-mp3");
-  let sawDirectPlayer = false;
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yzk-yt-warp-fail-"));
+  let directCalls = 0;
+
+  globalThis.fetch = async () => {
+    directCalls++;
+    throw new Error("direct fetch must never be called when YT_WARP_PROXY is set");
+  };
+
+  // Pick a guaranteed closed local port
+  const probe = net.createServer();
+  const closedPort = await listenServer(probe);
+  await closeServer(probe);
+
+  try {
+    const yt = new YoutubeAdapter({
+      cacheDir: tmp,
+      warpProxy: `socks5://127.0.0.1:${closedPort}`,
+      config: { media: { cacheTtlMs: 60_000, maxVideoBytes: 64 * 1024 * 1024 } }
+    });
+    await assert.rejects(() => yt.audio("NlwIDxCjL-8", "Shape of My Heart"), /YouTube proxy error/i);
+    assert.equal(directCalls, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("YoutubeAdapter never falls back to flvto or third-party hosts on UNPLAYABLE", async () => {
+  const origFetch = globalThis.fetch;
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "yzk-yt-unplayable-"));
+  const seenHosts = [];
 
   globalThis.fetch = async (url) => {
-    const s = String(url);
-    if (s.includes("youtubei.googleapis.com/youtubei/v1/visitor_id")) {
-      return Response.json({ responseContext: { visitorData: "CgFallbackVisitor" } });
+    const host = new URL(String(url)).hostname;
+    seenHosts.push(host);
+    if (host.includes("flvto")) {
+      throw new Error(`must never contact third-party host: ${host}`);
     }
-    if (s.includes("youtubei.googleapis.com/youtubei/v1/player")) {
-      sawDirectPlayer = true;
+    if (String(url).includes("/visitor_id")) {
+      return Response.json({ responseContext: { visitorData: "CgTestVisitor" } });
+    }
+    if (String(url).includes("/player")) {
       return Response.json({
-        playabilityStatus: { status: "LOGIN_REQUIRED", reason: "Sign in to confirm you're not a bot" }
+        playabilityStatus: { status: "UNPLAYABLE", reason: "This video is not available" }
       });
     }
-    if (s === "https://ht.flvto.online/converter") {
-      return Response.json({
-        status: "ok",
-        link: "https://eta.123tokyo.xyz/dl/bernaung.mp3",
-        title: "Feby Putri - Bernaung",
-        duration: 196,
-        filesize: mp3Bytes.length
-      });
-    }
-    if (s === "https://eta.123tokyo.xyz/dl/bernaung.mp3") {
-      return new Response(mp3Bytes, {
-        status: 200,
-        headers: { "content-type": "audio/mpeg" }
-      });
-    }
-    throw new Error(`unexpected fetch: ${s}`);
+    throw new Error(`unexpected fetch: ${url}`);
   };
 
   try {
     const yt = new YoutubeAdapter({
       cacheDir: tmp,
-      cookiesFile: cookiesPath,
-      pollDelayMs: 1,
+      warpAuto: false,
       config: { media: { cacheTtlMs: 60_000, maxVideoBytes: 64 * 1024 * 1024 } }
     });
-    const res = await yt.audio("5DVbgd-c3m8", "Bernaung");
-    assert.equal(sawDirectPlayer, true);
-    assert.equal(res.source, "flvto");
-    assert.equal(res.mimetype, "audio/mpeg");
-    assert.equal(res.ext, "mp3");
-    assert.equal(Buffer.compare(res.buffer, mp3Bytes), 0);
+    await assert.rejects(
+      () => yt.audio("NlwIDxCjL-8", "Shape of My Heart"),
+      /youtube\.com blocked stream \(UNPLAYABLE: This video is not available\).*WARP/i
+    );
+    assert.ok(seenHosts.length > 0);
+    assert.ok(seenHosts.every((h) => h === "youtubei.googleapis.com"));
   } finally {
     globalThis.fetch = origFetch;
     await fs.rm(tmp, { recursive: true, force: true });

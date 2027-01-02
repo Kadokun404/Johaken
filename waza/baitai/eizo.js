@@ -111,13 +111,13 @@ yuzuken.meta = {
   id: "media.yt",
   name: "YouTube",
   cmd: ["play", "yt", "ytv", "ytmp4", "yts", "shorts"],
-  desc: "Search YouTube and download audio, HD MP4 video, or Shorts with instant cache",
+  desc: "Search and download directly from youtube.com only (audio, HD MP4, Shorts) with WARP SOCKS5 & cache",
   category: "downloader",
   usage: "{p}play <query | url> · {p}ytv <query | url> · {p}shorts <query | url>",
   guide: [
-    ["{p}play <query or url>", "Download YouTube audio (MP3/M4A) with 3-layer instant cache"],
-    ["{p}ytv <query or url>", "Fetch 720p HD MP4 video (muxed via ffmpeg, 360p fallback)"],
-    ["{p}shorts <query or url>", "Search or download YouTube Shorts up to 1080p MP4"]
+    ["{p}play <query or url>", "Download YouTube audio (M4A/WEBM) directly from youtube.com (no external fallback) with WARP SOCKS5 & 3-layer cache"],
+    ["{p}ytv <query or url>", "Fetch 720p HD MP4 video directly from youtube.com (muxed via ffmpeg, 360p fallback)"],
+    ["{p}shorts <query or url>", "Search or download YouTube Shorts up to 1080p MP4 directly from youtube.com"]
   ],
   examples: [
     "{p}play lofi beats",
