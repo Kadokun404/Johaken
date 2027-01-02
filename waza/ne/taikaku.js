@@ -389,10 +389,17 @@ export function createFramePh(frame) {
     void frame.react("⏳").catch(() => {});
     try {
       const timeoutMs = options.timeoutMs || 300_000;
-      const info =
+      let info =
         typeof input === "string"
           ? await rawPhdl(input, { timeoutMs: Math.min(timeoutMs, 30_000) })
           : input;
+      if (info?.type === "search") {
+        const first = info.items?.[0];
+        if (!first?.url) {
+          throw new Error(`No Pornhub video found for query: ${info.query || input}`);
+        }
+        info = await rawPhdl(first.url, { timeoutMs: Math.min(timeoutMs, 30_000) });
+      }
       const maxBytes = Number(options.maxBytes) > 0 ? Number(options.maxBytes) : 1024 * 1024 * 1024;
       const file = await downloadPornhubBuffer(info, {
         quality: options.quality || null,

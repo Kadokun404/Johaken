@@ -234,7 +234,9 @@ function extractViewkey(input) {
     }
   }
 
-  if (/^(?:ph)?[a-z0-9]{8,24}$/i.test(raw)) return raw;
+  if (/^ph[0-9a-f]{10,20}$/i.test(raw)) return raw;
+  if (/^(?=[0-9a-f]{11,20}$)(?=.*\d)[0-9a-f]+$/i.test(raw)) return raw;
+  if (/^\d{8,15}$/.test(raw)) return raw;
   return null;
 }
 
@@ -541,7 +543,9 @@ async function searchVideos(
   }
 
   const results = parseVideoCards(html, { limit: limitNum });
-  const hasNext = /class="[^"]*\bpage_next\b/i.test(html);
+  const hasNext =
+    /class="[^"]*\bpage_next\b(?![^"]*\bdisabled\b)[^"]*"/i.test(html) ||
+    /<link\b[^>]*rel=["']next["']/i.test(html);
 
   return {
     query: q,
@@ -1087,8 +1091,62 @@ async function getVideo(
   };
 }
 
+function toRelativePath(rawUrl) {
+  const s = String(rawUrl || "").trim();
+  if (!s) return "";
+  try {
+    const u = new URL(s, ORIGIN);
+    return `${u.pathname}${u.search}`;
+  } catch {
+    return s;
+  }
+}
+
 async function phdl(input, opts = {}) {
-  const v = await getVideo(input, { resolveHls: false, tryMp4: true, ...opts });
+  const raw = String(input || "").trim();
+  if (!raw) throw new Error("Pornhub URL, viewkey, or search query is required");
+
+  const viewkey = extractViewkey(raw);
+  if (!viewkey) {
+    let query = raw;
+    if (isPornhubUrl(raw)) {
+      try {
+        const parsed = new URL(raw).searchParams.get("search");
+        if (parsed && parsed.trim()) query = parsed.trim();
+      } catch {
+        // Fall back to raw input
+      }
+    }
+    const res =
+      opts.tag || query.startsWith("#")
+        ? await searchByTag(query, { limit: 32, ...opts })
+        : await searchVideos(query, { limit: 32, ...opts });
+    const items = res.results.map((item) => ({
+      viewkey: item.viewkey,
+      url: item.url,
+      title: item.title || "",
+      thumb: item.thumbnail || "",
+      duration: item.duration || "",
+      durationSec: Number(item.durationSeconds) || 0,
+      views: item.views || "",
+      viewsCount: Number(item.viewsCount) || 0,
+      channel: item.uploader?.name || "",
+      channelUrl: toRelativePath(item.uploader?.url),
+      hd: Boolean(item.isHd),
+      preview: item.preview || "",
+    }));
+    return {
+      type: "search",
+      source: "pornhub",
+      query: res.query,
+      page: res.page,
+      hasMore: Boolean(res.hasNext),
+      total: items.length,
+      items,
+    };
+  }
+
+  const v = await getVideo(raw, { resolveHls: false, tryMp4: true, ...opts });
   return {
     type: "video",
     source: "pornhub",
@@ -1305,7 +1363,7 @@ async function downloadVideoBuffer(
 
 async function scrapePornhub(input, opts = {}) {
   const raw = String(input || "").trim();
-  if (isPornhubUrl(raw) && extractViewkey(raw)) {
+  if (extractViewkey(raw)) {
     return getVideo(raw, opts);
   }
   if (opts.tag || raw.startsWith("#")) {
@@ -1367,7 +1425,7 @@ if (isMain) {
         "  node scrape/pornhub.js --search <query> [page] [sort] [limit]",
         "  node scrape/pornhub.js --tag <tag> [page] [sort] [limit]",
         "  node scrape/pornhub.js --video <url|viewkey>",
-        "  node scrape/pornhub.js --phdl <url|viewkey>",
+        "  node scrape/pornhub.js --phdl <url|viewkey|query> [page] [limit]",
         "  node scrape/pornhub.js --hls <url|viewkey> [quality]",
       ].join("\n")
     );
@@ -1403,10 +1461,13 @@ if (isMain) {
     run = getVideo(args[1]);
   } else if (first === "--phdl") {
     if (!args[1]) {
-      console.error("Usage: node scrape/pornhub.js --phdl <url|viewkey>");
+      console.error("Usage: node scrape/pornhub.js --phdl <url|viewkey|query> [page] [limit]");
       process.exit(1);
     }
-    run = phdl(args[1]);
+    run = phdl(args[1], {
+      page: Number(args[2]) || 1,
+      ...(args[3] ? { limit: Number(args[3]) } : {}),
+    });
   } else if (first === "--hls") {
     if (!args[1]) {
       console.error("Usage: node scrape/pornhub.js --hls <url|viewkey> [quality]");

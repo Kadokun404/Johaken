@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { phdl, downloadVideoBuffer } from "../../scrape/pornhub.js";
+import { phdl, downloadVideoBuffer, extractViewkey } from "../../scrape/pornhub.js";
 import sysCmd, { evalContext } from "#waza/ne/taikaku.js";
 import { createFrame } from "#tsushin/waku.js";
 
@@ -316,6 +316,136 @@ test("! phdl returns JSON, while ! phdl.send and ! ph.dl auto-send WA document (
     assert.equal(v4.content.seconds, 523);
     assert.ok(v4.content.caption.includes("720p"));
     assert.ok(!s4.sent.some((x) => x.content?.text));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+function buildSearchPageHtml() {
+  return `<html>
+    <ul>
+      <li class="pcVideoListItem videoblock" data-video-id="74180185" data-video-vkey="6ab4f55ae607d">
+        <a class="thumbnailTitle" href="/view_video.php?viewkey=6ab4f55ae607d" title="MSBREEWC - Mr. Claus">MSBREEWC - Mr. Claus</a>
+        <img data-mediumthumb="https://pix-fl.phncdn.com/thumb1.jpg" data-mediabook="https://ew.phncdn.com/preview1.webm" />
+        <var class="duration">12:34</var>
+        <span class="views"><var>120K</var> views</span>
+        <div class="usernameWrap"><a href="/model/msbreewc">msbreewc</a></div>
+        <span class="hd-thumbnail">HD</span>
+      </li>
+      <li class="pcVideoListItem videoblock" data-video-id="60284665" data-video-vkey="6a8ee59a3d7df">
+        <a class="thumbnailTitle" href="/view_video.php?viewkey=6a8ee59a3d7df" title="MSBREEWC - Second">MSBREEWC - Second</a>
+        <img data-mediumthumb="https://pix-fl.phncdn.com/thumb2.jpg" data-mediabook="https://kw.phncdn.com/preview2.webm" />
+        <div class="usernameWrap"><a href="/model/msbreewc">msbreewc</a></div>
+      </li>
+    </ul>
+    <div class="pagination3">
+      <li class="page_next"><a href="/video/search?search=msbreewc&amp;page=2">Next</a></li>
+    </div>
+  </html>`;
+}
+
+test("extractViewkey rejects word queries and accepts real viewkeys and URLs", () => {
+  assert.equal(extractViewkey("msbreewc"), null);
+  assert.equal(extractViewkey("japanese"), null);
+  assert.equal(extractViewkey("deadbeefcafe"), null);
+  assert.equal(extractViewkey("6b2faecfa7727"), "6b2faecfa7727");
+  assert.equal(extractViewkey("ph5e3c1a2b3c4d5"), "ph5e3c1a2b3c4d5");
+  assert.equal(extractViewkey("1234567890"), "1234567890");
+  assert.equal(extractViewkey(SAMPLE_URL), "6ab4f55ae607d");
+  assert.equal(extractViewkey("https://www.pornhub.com/embed/6ab4f55ae607d"), "6ab4f55ae607d");
+});
+
+test("phdl supports search query JSON schema, ! phdl query eval, and ! phdl.send query auto-resolve", async () => {
+  const origFetch = globalThis.fetch;
+  const mockMp4 = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s === "https://www.pornhub.com/video/search?search=msbreewc") {
+      const res = new Response(buildSearchPageHtml(), { status: 200 });
+      Object.defineProperty(res, "url", { value: s });
+      return res;
+    }
+    if (s === SAMPLE_URL) return makePageResponse();
+    if (s === GET_MEDIA_URL) {
+      return new Response(JSON.stringify(GET_MEDIA_JSON), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (s.includes("720P.mp4")) {
+      return new Response(mockMp4, { status: 200, headers: { "content-length": String(mockMp4.length) } });
+    }
+    throw new Error(`Unexpected fetch: ${s}`);
+  };
+  try {
+    const res = await phdl("msbreewc");
+    assert.deepEqual(Object.keys(res), [
+      "type",
+      "source",
+      "query",
+      "page",
+      "hasMore",
+      "total",
+      "items",
+    ]);
+    assert.equal(res.type, "search");
+    assert.equal(res.source, "pornhub");
+    assert.equal(res.query, "msbreewc");
+    assert.equal(res.page, 1);
+    assert.equal(res.hasMore, true);
+    assert.equal(res.total, 2);
+    assert.equal(res.items.length, 2);
+    assert.deepEqual(Object.keys(res.items[0]), [
+      "viewkey",
+      "url",
+      "title",
+      "thumb",
+      "duration",
+      "durationSec",
+      "views",
+      "viewsCount",
+      "channel",
+      "channelUrl",
+      "hd",
+      "preview",
+    ]);
+    assert.deepEqual(res.items[0], {
+      viewkey: "6ab4f55ae607d",
+      url: SAMPLE_URL,
+      title: "MSBREEWC - Mr. Claus",
+      thumb: "https://pix-fl.phncdn.com/thumb1.jpg",
+      duration: "12:34",
+      durationSec: 754,
+      views: "120K",
+      viewsCount: 120000,
+      channel: "msbreewc",
+      channelUrl: "/model/msbreewc",
+      hd: true,
+      preview: "https://ew.phncdn.com/preview1.webm",
+    });
+    assert.equal(res.items[1].duration, "");
+    assert.equal(res.items[1].durationSec, 0);
+    assert.equal(res.items[1].views, "");
+    assert.equal(res.items[1].viewsCount, 0);
+    assert.equal(res.items[1].hd, false);
+
+    const s1 = makeSock();
+    await sysCmd(makeFrame("!", 'phdl("msbreewc")', s1));
+    const out1 = s1.sent[0]?.content?.text || "";
+    assert.ok(out1.includes("type: 'search'"));
+    assert.ok(out1.includes("channelUrl: '/model/msbreewc'"));
+    assert.ok(out1.includes("hasMore: true"));
+    assert.ok(!s1.sent.some((x) => x.content?.document || x.content?.video));
+
+    const s2 = makeSock();
+    await sysCmd(makeFrame("!", 'phdl.send("msbreewc", "720p")', s2));
+    const d2 = s2.sent.find((x) => x.content?.document);
+    assert.ok(d2);
+    assert.equal(Buffer.compare(d2.content.document, mockMp4), 0);
+    assert.ok(d2.content.fileName.endsWith("_720p.mp4"));
+    assert.ok(d2.content.caption.includes("KawaiiSister"));
+    assert.ok(s2.sent.some((x) => x.content?.react?.text === "✅"));
+    assert.ok(!s2.sent.some((x) => x.content?.text));
   } finally {
     globalThis.fetch = origFetch;
   }
